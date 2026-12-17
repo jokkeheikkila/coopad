@@ -600,4 +600,39 @@ async fn optimistic_locking_rejects_stale_overwrite() {
     let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
 }
 
+#[tokio::test]
+async fn open_graph_meta_tags_include_pad_id_without_og_url() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    async fn http_get(addr: SocketAddr, path: &str) -> String {
+        let mut stream = TcpStream::connect(addr).await.expect("connect");
+        let req = format!("GET {path} HTTP/1.1\r\nHost: coopad.net\r\nConnection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await.unwrap();
+        resp
+    }
+
+    let (addr, _state, db_path) = spawn_server(256 * 1024, 10).await;
+
+    let root = http_get(addr, "/").await;
+    assert!(root.contains(r#"<meta property="og:title" content="coopad">"#));
+    assert!(root.contains(r#"<meta property="og:description" content="Secure co-op pad for writing and drawing.">"#));
+    assert!(!root.contains(r#"property="og:url""#));
+    assert!(!root.contains(r#"property="og:image""#));
+
+    let pad_id = "AbCdEf1234567890_xYz";
+    let pad = http_get(addr, &format!("/{pad_id}")).await;
+    assert!(pad.contains(&format!(r#"<meta property="og:title" content="coopad.net/{pad_id}">"#)));
+    assert!(pad.contains(r#"<meta property="og:description" content="Secure co-op pad for writing and drawing.">"#));
+    assert!(!pad.contains(r#"property="og:url""#));
+    assert!(!pad.contains(r#"property="og:image""#));
+
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+}
+
+
 

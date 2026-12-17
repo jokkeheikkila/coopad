@@ -208,7 +208,15 @@ async fn serve_favicon() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-fn html_response() -> Response {
+fn html_response(pad_id: Option<&str>) -> Response {
+    let body = match pad_id {
+        Some(id) => INDEX_HTML.replacen(
+            r#"<meta property="og:title" content="coopad">"#,
+            &format!(r#"<meta property="og:title" content="coopad.net/{id}">"#),
+            1,
+        ),
+        None => INDEX_HTML.to_owned(),
+    };
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -222,20 +230,20 @@ fn html_response() -> Response {
                 "noindex, nofollow, noarchive",
             ),
         ],
-        INDEX_HTML,
+        body,
     )
         .into_response()
 }
 
 async fn serve_index() -> Response {
-    html_response()
+    html_response(None)
 }
 
 async fn serve_pad(Path(pad_id): Path<String>) -> Response {
     if !is_valid_pad_id(&pad_id) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    html_response()
+    html_response(Some(&pad_id))
 }
 
 fn extract_client_ip(headers: &HeaderMap, addr: SocketAddr) -> IpAddr {
