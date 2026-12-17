@@ -208,14 +208,14 @@ async fn serve_favicon() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-fn html_response(pad_id: Option<&str>) -> Response {
-    let body = match pad_id {
-        Some(id) => INDEX_HTML.replacen(
-            r#"<meta property="og:title" content="coopad">"#,
-            &format!(r#"<meta property="og:title" content="coopad.net/{id}">"#),
-            1,
-        ),
-        None => INDEX_HTML.to_owned(),
+fn html_response(is_pad: bool) -> Response {
+    let body = if is_pad {
+        INDEX_HTML
+            .replace("<meta property=\"og:site_name\" content=\"coopad\">\n", "")
+            .replace("<meta property=\"og:title\" content=\"coopad\">\n", "")
+            .replace("<title>coopad</title>\n", "")
+    } else {
+        INDEX_HTML.to_owned()
     };
     (
         [
@@ -236,14 +236,14 @@ fn html_response(pad_id: Option<&str>) -> Response {
 }
 
 async fn serve_index() -> Response {
-    html_response(None)
+    html_response(false)
 }
 
 async fn serve_pad(Path(pad_id): Path<String>) -> Response {
     if !is_valid_pad_id(&pad_id) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    html_response(Some(&pad_id))
+    html_response(true)
 }
 
 fn extract_client_ip(headers: &HeaderMap, addr: SocketAddr) -> IpAddr {

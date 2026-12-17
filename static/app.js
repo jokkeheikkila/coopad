@@ -1,6 +1,8 @@
 (() => {
   "use strict";
 
+  document.title = "coopad";
+
   const {
     drawingBounds,
     sanitizeDrawing,

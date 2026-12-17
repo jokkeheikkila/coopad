@@ -617,15 +617,19 @@ async fn open_graph_meta_tags_include_pad_id_without_og_url() {
     let (addr, _state, db_path) = spawn_server(256 * 1024, 10).await;
 
     let root = http_get(addr, "/").await;
+    assert!(root.contains(r#"<meta property="og:site_name" content="coopad">"#));
     assert!(root.contains(r#"<meta property="og:title" content="coopad">"#));
     assert!(root.contains(r#"<meta property="og:description" content="Secure co-op pad for writing and drawing.">"#));
+    assert!(root.contains("<title>coopad</title>"));
     assert!(!root.contains(r#"property="og:url""#));
     assert!(!root.contains(r#"property="og:image""#));
 
     let pad_id = "AbCdEf1234567890_xYz";
     let pad = http_get(addr, &format!("/{pad_id}")).await;
-    assert!(pad.contains(&format!(r#"<meta property="og:title" content="coopad.net/{pad_id}">"#)));
     assert!(pad.contains(r#"<meta property="og:description" content="Secure co-op pad for writing and drawing.">"#));
+    assert!(!pad.contains(r#"property="og:site_name""#));
+    assert!(!pad.contains(r#"property="og:title""#));
+    assert!(!pad.contains("<title>"));
     assert!(!pad.contains(r#"property="og:url""#));
     assert!(!pad.contains(r#"property="og:image""#));
 
