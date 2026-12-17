@@ -1,0 +1,23 @@
+[package]
+name = "coopad"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-knowledge end-to-end encrypted real-time collaborative notepad"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+bytes = "1"
+dashmap = "6"
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "net", "time"] }
+
+[dev-dependencies]
+futures-util = "0.3"
+tokio-tungstenite = "0.26"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

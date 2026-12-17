@@ -1,0 +1,11 @@
+dbs:
+  - path: /data/coopad.db
+    replicas:
+      - type: s3
+        bucket: ${B2_BUCKET}
+        path: coopad.db
+        endpoint: ${B2_ENDPOINT}
+        region: ${B2_REGION}
+        sync-interval: 10s
+        retention: 168h
+        snapshot-interval: 24h

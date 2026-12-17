@@ -1,0 +1,1552 @@
+(() => {
+  "use strict";
+
+  const {
+    drawingBounds,
+    sanitizeDrawing,
+    cloneDrawing,
+    mergeDrawingThreeWay,
+    createDiagramController,
+  } = window.CoopadDiagrams;
+
+  const MSG_STATE = 0x01;
+  const MSG_PEERS = 0x02;
+  const MSG_ACK = 0x03;
+  const MSG_ERROR = 0x04;
+  const MSG_CONFLICT = 0x05;
+  const DEBOUNCE_MS = 60;
+  const HIGHLIGHT_HOLD_MS = 7000;
+  const HIGHLIGHT_FADE_MS = 2000;
+  const HIGHLIGHT_TICK_MS = 100;
+
+  const stage = document.getElementById("stage");
+  const docSizer = document.getElementById("doc-sizer");
+  const docSurface = document.getElementById("doc-surface");
+  const zoomPill = document.getElementById("zoom-pill");
+  const editor = document.getElementById("editor");
+  const backdrop = document.getElementById("backdrop");
+  const backdropInner = document.getElementById("backdrop-inner");
+  const colOverlay = document.getElementById("col-overlay");
+  const colBox = document.getElementById("col-box");
+  const drawSvg = document.getElementById("draw-svg");
+  const drawWorld = document.getElementById("draw-world");
+  const drawBar = document.getElementById("draw-bar");
+  const drawToolsEl = document.getElementById("draw-tools");
+  const aboutDatesEl = document.getElementById("about-dates");
+  const statusWrap = document.getElementById("status-wrap");
+  const statusEl = document.getElementById("status");
+  const peersEl = document.getElementById("peers");
+  const peersWrap = document.getElementById("peers-wrap");
+  const banner = document.getElementById("banner");
+  const wrapBtn = document.getElementById("wrap-btn");
+  const drawBtn = document.getElementById("draw-btn");
+  const themeBtn = document.getElementById("theme-btn");
+  const themeColorMeta = document.getElementById("theme-color");
+  const saveWrap = document.getElementById("save-wrap");
+  const saveBtn = document.getElementById("save-btn");
+  const saveTxtBtn = document.getElementById("save-txt-btn");
+  const savePngBtn = document.getElementById("save-png-btn");
+  const copyBtn = document.getElementById("copy-btn");
+  const newBtn = document.getElementById("new-btn");
+  const aboutBtn = document.getElementById("about-btn");
+  const aboutDialog = document.getElementById("about-dialog");
+  const aboutClose = document.getElementById("about-close");
+
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  let padId = "";
+  let padIdBytes = null;
+  let cryptoKey = null;
+
+  let ws = null;
+  let connected = false;
+  let hasDisconnected = false;
+  let initialized = false;
+  let locked = false;
+  let dirty = false;
+  let inFlight = false;
+  let inFlightText = null;
+  let inFlightDrawing = null;
+  let inFlightDrawingJson = null;
+  let lastSyncedText = "";
+  let drawing = { strokes: [] };
+  let drawingJson = '{"strokes":[]}';
+  let lastSyncedDrawing = { strokes: [] };
+  let lastSyncedDrawingJson = '{"strokes":[]}';
+  let serverVersion = 0;
+  let createdAtSec = 0;
+  let updatedAtSec = 0;
+  let saveTimer = null;
+  let reconnectTimer = null;
+  let reconnectDelay = 500;
+
+  function pad2(n) {
+    return n < 10 ? "0" + n : String(n);
+  }
+
+  function formatTs(sec) {
+    if (!(sec > 0)) return "";
+    const d = new Date(sec * 1000);
+    return (
+      d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) +
+      " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes())
+    );
+  }
+
+  function updatePadDates(created, updated) {
+    if (created > 0) createdAtSec = created;
+    if (updated > 0) updatedAtSec = updated;
+    if (createdAtSec > 0) {
+      const cStr = formatTs(createdAtSec);
+      const uStr = formatTs(updatedAtSec || createdAtSec);
+      aboutDatesEl.innerHTML =
+        "<strong>Pad created:</strong> " + cStr + "<br><strong>Pad updated:</strong> " + uStr;
+      aboutDatesEl.hidden = false;
+    } else {
+      aboutDatesEl.textContent = "";
+      aboutDatesEl.hidden = true;
+    }
+  }
+  updatePadDates(0, 0);
+
+  const WRAP_KEY = "coopad-wrap";
+  function activeWrap() {
+    try { return localStorage.getItem(WRAP_KEY) !== "off"; } catch (_) { return true; }
+  }
+  function applyWrap(on) {
+    editor.setAttribute("wrap", on ? "soft" : "off");
+    editor.classList.toggle("wrap", on);
+    backdropInner.classList.toggle("wrap", on);
+    wrapBtn.classList.toggle("active", on);
+    wrapBtn.setAttribute("aria-pressed", String(on));
+    const label = on ? "Disable word wrap" : "Enable word wrap";
+    wrapBtn.title = label;
+    wrapBtn.setAttribute("aria-label", label);
+    syncDocSize();
+    renderColSel();
+  }
+  wrapBtn.addEventListener("click", () => {
+    const next = !editor.classList.contains("wrap");
+    try { localStorage.setItem(WRAP_KEY, next ? "on" : "off"); } catch (_) {}
+    applyWrap(next);
+    wrapBtn.blur();
+  });
+
+  const THEME_KEY = "coopad-theme";
+  const mediaDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  function activeTheme() {
+    try {
+      const saved = localStorage.getItem(THEME_KEY);
+      if (saved === "light" || saved === "dark") return saved;
+    } catch (_) {}
+    return mediaDark && mediaDark.matches ? "dark" : "light";
+  }
+
+  const SUN_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+  const MOON_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    if (themeColorMeta) themeColorMeta.content = theme === "dark" ? "#1c1a17" : "#f2eee7";
+    const label = theme === "dark" ? "Light theme" : "Dark theme";
+    themeBtn.innerHTML = (theme === "dark" ? SUN_ICON : MOON_ICON) + "<span>" + label + "</span>";
+    themeBtn.title = "Switch to " + label.toLowerCase();
+    themeBtn.setAttribute("aria-label", themeBtn.title);
+  }
+  themeBtn.addEventListener("click", () => {
+    const next = activeTheme() === "dark" ? "light" : "dark";
+    try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
+    applyTheme(next);
+  });
+  if (mediaDark) {
+    mediaDark.addEventListener("change", () => {
+      try { if (!localStorage.getItem(THEME_KEY)) applyTheme(activeTheme()); } catch (_) {}
+    });
+  }
+  applyTheme(activeTheme());
+
+  function showBanner(msg) {
+    banner.textContent = msg;
+    banner.classList.add("show");
+  }
+  function hideBanner() {
+    banner.classList.remove("show");
+  }
+
+  function setStatus(text) {
+    if (text) {
+      statusEl.textContent = text;
+      statusWrap.classList.add("show");
+    } else {
+      statusEl.textContent = "";
+      statusWrap.classList.remove("show");
+    }
+  }
+  function refreshStatus() {
+    if (locked) {
+      setStatus("Locked");
+    } else if (!connected && (hasDisconnected || navigator.onLine === false)) {
+      setStatus("Offline");
+    } else {
+      setStatus("");
+    }
+  }
+
+  function toB64Url(bytes) {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function fromB64Url(str) {
+    const norm = str.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = norm.length % 4 ? "=".repeat(4 - (norm.length % 4)) : "";
+    const bin = atob(norm + pad);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function randomB64Url(numBytes) {
+    const buf = new Uint8Array(numBytes);
+    crypto.getRandomValues(buf);
+    return toB64Url(buf);
+  }
+
+  async function encryptPayload(text, dr) {
+    const iv = new Uint8Array(12);
+    crypto.getRandomValues(iv);
+    const clean = dr ? sanitizeDrawing(dr) : { strokes: [] };
+    const env = clean.strokes.length
+      ? { v: 2, t: "text", b: text, d: clean }
+      : { v: 1, t: "text", b: text };
+    const payload = enc.encode(JSON.stringify(env));
+    const ct = new Uint8Array(
+      await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData: padIdBytes },
+        cryptoKey,
+        payload
+      )
+    );
+    const out = new Uint8Array(12 + ct.length);
+    out.set(iv, 0);
+    out.set(ct, 12);
+    return out;
+  }
+
+  async function decryptPayload(bytes) {
+    if (bytes.length === 0) return { text: "", drawing: { strokes: [] } };
+    if (bytes.length < 28) throw new Error("ciphertext truncated");
+    const iv = bytes.subarray(0, 12);
+    const ct = bytes.subarray(12);
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv, additionalData: padIdBytes },
+      cryptoKey,
+      ct
+    );
+    const parsed = JSON.parse(dec.decode(plain));
+    if (parsed && parsed.t === "text" && typeof parsed.b === "string") {
+      if (parsed.v === 1) return { text: parsed.b, drawing: { strokes: [] } };
+      if (parsed.v === 2) return { text: parsed.b, drawing: sanitizeDrawing(parsed.d) };
+    }
+    throw new Error("unsupported payload format");
+  }
+
+  function diffBounds(a, b) {
+    const minLen = Math.min(a.length, b.length);
+    let prefix = 0;
+    while (prefix < minLen && a.charCodeAt(prefix) === b.charCodeAt(prefix)) prefix++;
+    let suffix = 0;
+    const maxSuf = minLen - prefix;
+    while (
+      suffix < maxSuf &&
+      a.charCodeAt(a.length - 1 - suffix) === b.charCodeAt(b.length - 1 - suffix)
+    ) {
+      suffix++;
+    }
+    return [prefix, suffix];
+  }
+
+  function adjustPos(pos, prefix, oldEnd, newEnd, delta) {
+    if (pos <= prefix) return pos;
+    if (pos >= oldEnd) return pos + delta;
+    return newEnd;
+  }
+
+  let lastEditorText = "";
+  let remoteHighlights = [];
+  let highlightTick = null;
+
+  function shiftHighlights(list, oldText, newText) {
+    if (!list.length || oldText === newText) return list;
+    const [prefix, suffix] = diffBounds(oldText, newText);
+    const oldEnd = oldText.length - suffix;
+    const newEnd = newText.length - suffix;
+    const delta = newText.length - oldText.length;
+    const out = [];
+    for (const h of list) {
+      let s = h.start;
+      let e = h.end;
+      if (e <= prefix) {
+        // Strictly before edit.
+      } else if (s >= oldEnd) {
+        s += delta;
+        e += delta;
+      } else {
+        if (s > prefix && s < oldEnd) s = newEnd;
+        else if (s >= oldEnd) s += delta;
+        if (e > prefix && e < oldEnd) e = prefix;
+        else if (e >= oldEnd) e += delta;
+      }
+      if (e > s && s >= 0 && e <= newText.length) {
+        out.push({ start: s, end: e, remainingMs: h.remainingMs, fading: h.fading });
+      }
+    }
+    return out;
+  }
+
+  function addRemoteHighlight(oldText, newText) {
+    remoteHighlights = shiftHighlights(remoteHighlights, oldText, newText);
+    const [prefix, suffix] = diffBounds(oldText, newText);
+    const insEnd = newText.length - suffix;
+    if (insEnd > prefix) {
+      const cleaned = [];
+      for (const h of remoteHighlights) {
+        if (h.end <= prefix || h.start >= insEnd) {
+          cleaned.push(h);
+        } else {
+          if (h.start < prefix) cleaned.push({ ...h, end: prefix });
+          if (h.end > insEnd) cleaned.push({ ...h, start: insEnd });
+        }
+      }
+      cleaned.push({ start: prefix, end: insEnd, remainingMs: HIGHLIGHT_HOLD_MS, fading: false });
+      cleaned.sort((a, b) => a.start - b.start);
+      if (cleaned.length > 60) cleaned.splice(0, cleaned.length - 60);
+      remoteHighlights = cleaned;
+      ensureHighlightTimer();
+    }
+    renderHighlights();
+  }
+
+  function syncBackdropScroll() {
+    if (!remoteHighlights.length) return;
+    backdropInner.style.width = editor.classList.contains("wrap")
+      ? editor.clientWidth + "px"
+      : "max-content";
+  }
+
+  const MIN_ZOOM = 0.25;
+  const MAX_ZOOM = 2.5;
+  let docScale = 1;
+  let docSurfaceW = 0;
+  let docSurfaceH = 0;
+  let pinchState = null;
+
+  function applyDocScale() {
+    docSurface.style.transform = docScale === 1 ? "" : "scale(" + docScale + ")";
+    if (docSurfaceW > 0 && docSurfaceH > 0) {
+      docSizer.style.width = Math.ceil(docSurfaceW * docScale) + "px";
+      docSizer.style.height = Math.ceil(docSurfaceH * docScale) + "px";
+    }
+    const isDefault = Math.abs(docScale - 1) < 0.005;
+    zoomPill.classList.toggle("show", !isDefault);
+    if (!isDefault) zoomPill.textContent = Math.round(docScale * 100) + "%";
+  }
+
+  function syncDocSize() {
+    const prevLeft = stage.scrollLeft;
+    const prevTop = stage.scrollTop;
+    const vw = stage.clientWidth || window.innerWidth || 1024;
+    const vh = stage.clientHeight || window.innerHeight || 768;
+    const drawB = drawingBounds(drawing);
+    const wrapOn = editor.classList.contains("wrap");
+
+    let textW = vw;
+    if (!wrapOn) {
+      editor.style.width = "1px";
+      textW = Math.max(vw, editor.scrollWidth);
+      editor.style.width = "";
+    }
+    const targetW = Math.max(vw, textW, drawB.maxX);
+    docSurfaceW = targetW;
+    docSurface.style.width = targetW + "px";
+
+    editor.style.height = "1px";
+    const textH = Math.max(vh, editor.scrollHeight);
+    editor.style.height = "";
+    const targetH = Math.max(vh, textH, drawB.maxY);
+    docSurfaceH = targetH;
+    docSurface.style.height = targetH + "px";
+
+    applyDocScale();
+
+    if (stage.scrollLeft !== prevLeft) stage.scrollLeft = prevLeft;
+    if (stage.scrollTop !== prevTop) stage.scrollTop = prevTop;
+    syncBackdropScroll();
+  }
+
+  function renderHighlights() {
+    if (!remoteHighlights.length) {
+      backdrop.classList.remove("show");
+      editor.classList.remove("has-highlights");
+      backdropInner.textContent = "";
+      return;
+    }
+    const text = editor.value;
+    const frag = document.createDocumentFragment();
+    let cursor = 0;
+    for (const h of remoteHighlights) {
+      const s = Math.max(cursor, Math.min(h.start, text.length));
+      const e = Math.max(s, Math.min(h.end, text.length));
+      if (s > cursor) frag.appendChild(document.createTextNode(text.slice(cursor, s)));
+      if (e > s) {
+        const span = document.createElement("span");
+        span.className = "remote-add";
+        if (h.remainingMs < HIGHLIGHT_FADE_MS) {
+          const pct = Math.max(0, Math.min(100, Math.round((h.remainingMs / HIGHLIGHT_FADE_MS) * 100)));
+          span.style.color = "color-mix(in srgb, var(--remote-fg) " + pct + "%, var(--fg))";
+          span.style.background = "color-mix(in srgb, var(--remote-bg) " + pct + "%, transparent)";
+        }
+        span.textContent = text.slice(s, e);
+        frag.appendChild(span);
+      }
+      cursor = e;
+    }
+    if (cursor < text.length) frag.appendChild(document.createTextNode(text.slice(cursor)));
+    if (text.endsWith("\n")) frag.appendChild(document.createTextNode("\n"));
+
+    backdropInner.textContent = "";
+    backdropInner.appendChild(frag);
+    editor.classList.add("has-highlights");
+    backdrop.classList.add("show");
+    syncBackdropScroll();
+  }
+
+  function ensureHighlightTimer() {
+    if (highlightTick) return;
+    highlightTick = setInterval(() => {
+      if (!remoteHighlights.length) {
+        clearInterval(highlightTick);
+        highlightTick = null;
+        renderHighlights();
+        return;
+      }
+      if (!document.hasFocus() || document.hidden) return;
+      let needsRender = false;
+      const next = [];
+      for (const h of remoteHighlights) {
+        h.remainingMs -= HIGHLIGHT_TICK_MS;
+        if (h.remainingMs <= 0) {
+          needsRender = true;
+          continue;
+        }
+        if (h.remainingMs < HIGHLIGHT_FADE_MS) {
+          h.fading = true;
+          needsRender = true;
+        }
+        next.push(h);
+      }
+      remoteHighlights = next;
+      if (needsRender) renderHighlights();
+      if (!remoteHighlights.length) {
+        clearInterval(highlightTick);
+        highlightTick = null;
+      }
+    }, HIGHLIGHT_TICK_MS);
+  }
+
+  function applyTextPreservingCursor(newText, highlightAdded) {
+    const oldText = editor.value;
+    if (oldText === newText) return;
+    const start = editor.selectionStart;
+    const end = editor.selectionEnd;
+    const scrollTop = stage.scrollTop;
+    const scrollLeft = stage.scrollLeft;
+    const [prefix, suffix] = diffBounds(oldText, newText);
+    const oldEnd = oldText.length - suffix;
+    const newEnd = newText.length - suffix;
+    const delta = newText.length - oldText.length;
+
+    editor.value = newText;
+    syncDocSize();
+    editor.setSelectionRange(
+      adjustPos(start, prefix, oldEnd, newEnd, delta),
+      adjustPos(end, prefix, oldEnd, newEnd, delta)
+    );
+    stage.scrollTop = scrollTop;
+    stage.scrollLeft = scrollLeft;
+    lastEditorText = newText;
+    if (highlightAdded) {
+      addRemoteHighlight(oldText, newText);
+    } else if (remoteHighlights.length) {
+      remoteHighlights = shiftHighlights(remoteHighlights, oldText, newText);
+      renderHighlights();
+    }
+  }
+
+  function mergeThreeWay(base, local, remote) {
+    if (local === base) return remote;
+    if (remote === base) return local;
+    if (local === remote) return local;
+
+    const [lPre, lSuf] = diffBounds(base, local);
+    const lStart = lPre;
+    const lEnd = base.length - lSuf;
+    const lIns = local.slice(lPre, local.length - lSuf);
+
+    const [rPre, rSuf] = diffBounds(base, remote);
+    const rStart = rPre;
+    const rEnd = base.length - rSuf;
+    const rIns = remote.slice(rPre, remote.length - rSuf);
+
+    if (lEnd <= rStart) {
+      return base.slice(0, lStart) + lIns + base.slice(lEnd, rStart) + rIns + base.slice(rEnd);
+    }
+    if (rEnd <= lStart) {
+      return base.slice(0, rStart) + rIns + base.slice(rEnd, lStart) + lIns + base.slice(lEnd);
+    }
+    if (lStart === lEnd && rStart === rEnd && lStart === rStart) {
+      return base.slice(0, lStart) + rIns + lIns + base.slice(lEnd);
+    }
+    return remote;
+  }
+
+  function refreshDrawingJson() {
+    drawingJson = JSON.stringify(drawing);
+  }
+
+  function hasUnsyncedChanges() {
+    return editor.value !== lastSyncedText || drawingJson !== lastSyncedDrawingJson;
+  }
+
+  function scheduleSave(immediate) {
+    if (locked) return;
+    dirty = true;
+    refreshStatus();
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (!connected || !initialized) return;
+    if (immediate) flushSave();
+    else saveTimer = setTimeout(flushSave, DEBOUNCE_MS);
+  }
+
+  async function flushSave() {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (locked || !connected || !initialized || !ws || ws.readyState !== WebSocket.OPEN) {
+      refreshStatus();
+      return;
+    }
+    if (inFlight) return;
+    const snapshot = editor.value;
+    if (snapshot === lastSyncedText && drawingJson === lastSyncedDrawingJson && !dirty) {
+      refreshStatus();
+      return;
+    }
+
+    const drawSnap = cloneDrawing(drawing);
+    const drawSnapJson = JSON.stringify(drawSnap);
+    drawingJson = drawSnapJson;
+    inFlight = true;
+    inFlightText = snapshot;
+    inFlightDrawing = drawSnap;
+    inFlightDrawingJson = drawSnapJson;
+    dirty = false;
+    refreshStatus();
+
+    try {
+      const ct = await encryptPayload(snapshot, drawSnap);
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        inFlight = false;
+        inFlightText = null;
+        inFlightDrawing = null;
+        inFlightDrawingJson = null;
+        dirty = true;
+        refreshStatus();
+        return;
+      }
+      const frame = new Uint8Array(9 + ct.length);
+      frame[0] = MSG_STATE;
+      new DataView(frame.buffer).setBigUint64(1, BigInt(serverVersion), false);
+      frame.set(ct, 9);
+      ws.send(frame);
+    } catch (err) {
+      inFlight = false;
+      inFlightText = null;
+      inFlightDrawing = null;
+      inFlightDrawingJson = null;
+      dirty = true;
+      showBanner("Encryption error: " + err.message);
+      refreshStatus();
+    }
+  }
+
+  function updatePeers(peers) {
+    peersEl.textContent = String(peers);
+    const label = peers + " online";
+    peersWrap.title = label;
+    peersWrap.setAttribute("aria-label", label);
+  }
+
+  const diagramCtrl = createDiagramController({
+    stage,
+    docSurface,
+    editor,
+    drawSvg,
+    drawWorld,
+    drawBar,
+    drawToolsEl,
+    drawBtn,
+    randomId: (prefix) => prefix + "_" + randomB64Url(6),
+    isLocked: () => locked,
+    getDrawing: () => drawing,
+    onMutated: () => {
+      refreshDrawingJson();
+      scheduleSave(false);
+    },
+    onLayoutChange: () => {
+      syncDocSize();
+    },
+    getScale: () => docScale,
+    isPinching: () => Boolean(pinchState),
+  });
+
+  function touchDist(t0, t1) {
+    return Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+  }
+
+  stage.addEventListener("touchstart", (e) => {
+    if (e.touches.length === 2) {
+      e.preventDefault();
+      diagramCtrl.cancelActiveAction();
+      const sRect = stage.getBoundingClientRect();
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.max(10, touchDist(t0, t1));
+      const midX = (t0.clientX + t1.clientX) / 2 - sRect.left;
+      const midY = (t0.clientY + t1.clientY) / 2 - sRect.top;
+      pinchState = {
+        startDist: dist,
+        startScale: docScale,
+        docX: (stage.scrollLeft + midX) / docScale,
+        docY: (stage.scrollTop + midY) / docScale,
+      };
+    }
+  }, { passive: false });
+
+  stage.addEventListener("touchmove", (e) => {
+    if (!pinchState || e.touches.length !== 2) return;
+    e.preventDefault();
+    const sRect = stage.getBoundingClientRect();
+    const t0 = e.touches[0];
+    const t1 = e.touches[1];
+    const dist = Math.max(10, touchDist(t0, t1));
+    const midX = (t0.clientX + t1.clientX) / 2 - sRect.left;
+    const midY = (t0.clientY + t1.clientY) / 2 - sRect.top;
+    docScale = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pinchState.startScale * (dist / pinchState.startDist)));
+    applyDocScale();
+    stage.scrollLeft = Math.max(0, pinchState.docX * docScale - midX);
+    stage.scrollTop = Math.max(0, pinchState.docY * docScale - midY);
+  }, { passive: false });
+
+  function endPinch(e) {
+    if (!pinchState || e.touches.length >= 2) return;
+    if (Math.abs(docScale - 1) < 0.04) {
+      docScale = 1;
+      applyDocScale();
+    }
+    pinchState = null;
+  }
+  stage.addEventListener("touchend", endPinch);
+  stage.addEventListener("touchcancel", endPinch);
+
+  function zoomAt(nextScale, viewX, viewY) {
+    let clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextScale));
+    if (Math.abs(clamped - 1) < 0.025) clamped = 1;
+    const docX = (stage.scrollLeft + viewX) / docScale;
+    const docY = (stage.scrollTop + viewY) / docScale;
+    docScale = clamped;
+    applyDocScale();
+    stage.scrollLeft = Math.max(0, docX * docScale - viewX);
+    stage.scrollTop = Math.max(0, docY * docScale - viewY);
+  }
+
+  zoomPill.addEventListener("click", () => {
+    zoomAt(1, stage.clientWidth / 2, stage.clientHeight / 2);
+  });
+
+  window.addEventListener("wheel", (e) => {
+    if ((!e.ctrlKey && !e.metaKey) || aboutDialog.open) return;
+    e.preventDefault();
+    const sRect = stage.getBoundingClientRect();
+    const delta = Math.max(-120, Math.min(120, e.deltaY));
+    const factor = Math.exp(-delta * 0.0015);
+    zoomAt(docScale * factor, e.clientX - sRect.left, e.clientY - sRect.top);
+  }, { passive: false });
+
+  async function handleStateFrame(version, peers, ctBytes) {
+    updatePeers(peers);
+    let remote;
+    try {
+      remote = await decryptPayload(ctBytes);
+    } catch (_) {
+      locked = true;
+      editor.disabled = true;
+      showBanner("Decryption failed: the encryption key in this URL is invalid or corrupted.");
+      refreshStatus();
+      return;
+    }
+
+    const remoteText = remote.text;
+    const remoteDrawing = remote.drawing;
+    const remoteDrawJson = JSON.stringify(remoteDrawing);
+
+    hideBanner();
+    serverVersion = version;
+    const wasInit = !initialized;
+    initialized = true;
+
+    const local = editor.value;
+    let needResave = false;
+
+    if (wasInit && !dirty && !inFlight) {
+      lastSyncedText = remoteText;
+      lastSyncedDrawing = cloneDrawing(remoteDrawing);
+      lastSyncedDrawingJson = remoteDrawJson;
+      drawing = cloneDrawing(remoteDrawing);
+      drawingJson = remoteDrawJson;
+      applyTextPreservingCursor(remoteText, false);
+      diagramCtrl.render();
+    } else if (local === remoteText && drawingJson === remoteDrawJson) {
+      lastSyncedText = remoteText;
+      lastSyncedDrawing = cloneDrawing(remoteDrawing);
+      lastSyncedDrawingJson = remoteDrawJson;
+      if (!inFlight) dirty = false;
+    } else if (!dirty && !inFlight) {
+      lastSyncedText = remoteText;
+      lastSyncedDrawing = cloneDrawing(remoteDrawing);
+      lastSyncedDrawingJson = remoteDrawJson;
+      if (local !== remoteText) applyTextPreservingCursor(remoteText, true);
+      if (drawingJson !== remoteDrawJson) {
+        drawing = cloneDrawing(remoteDrawing);
+        drawingJson = remoteDrawJson;
+        diagramCtrl.render();
+      }
+    } else {
+      const mergedText = mergeThreeWay(lastSyncedText, local, remoteText);
+      const mergedDraw = mergeDrawingThreeWay(lastSyncedDrawing, drawing, remoteDrawing);
+      const mergedDrawJson = JSON.stringify(mergedDraw);
+      lastSyncedText = remoteText;
+      lastSyncedDrawing = cloneDrawing(remoteDrawing);
+      lastSyncedDrawingJson = remoteDrawJson;
+      if (mergedText !== local) applyTextPreservingCursor(mergedText, true);
+      if (mergedDrawJson !== drawingJson) {
+        drawing = mergedDraw;
+        drawingJson = mergedDrawJson;
+        diagramCtrl.render();
+      }
+      if (mergedText !== remoteText || mergedDrawJson !== remoteDrawJson) {
+        needResave = true;
+      }
+    }
+
+    if (needResave) {
+      dirty = true;
+      if (!inFlight) scheduleSave(false);
+    }
+
+    if (dirty && !inFlight && hasUnsyncedChanges()) {
+      flushSave();
+    } else {
+      refreshStatus();
+    }
+  }
+
+  function connect() {
+    if (locked) return;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(proto + "//" + location.host + "/ws/" + padId);
+    ws.binaryType = "arraybuffer";
+
+    ws.onopen = () => {
+      connected = true;
+      hasDisconnected = false;
+      initialized = false;
+      reconnectDelay = 500;
+      refreshStatus();
+    };
+
+    ws.onmessage = async (ev) => {
+      if (!(ev.data instanceof ArrayBuffer)) return;
+      const buf = new Uint8Array(ev.data);
+      if (buf.length < 1) return;
+      const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+      const kind = buf[0];
+
+      if (kind === MSG_STATE && buf.length >= 29) {
+        const version = Number(view.getBigUint64(1, false));
+        const peers = view.getUint32(9, false);
+        const created = Number(view.getBigUint64(13, false));
+        const updated = Number(view.getBigUint64(21, false));
+        updatePadDates(created, updated);
+        await handleStateFrame(version, peers, buf.subarray(29));
+      } else if (kind === MSG_CONFLICT && buf.length >= 29) {
+        const version = Number(view.getBigUint64(1, false));
+        const peers = view.getUint32(9, false);
+        const created = Number(view.getBigUint64(13, false));
+        const updated = Number(view.getBigUint64(21, false));
+        updatePadDates(created, updated);
+        inFlight = false;
+        inFlightText = null;
+        inFlightDrawing = null;
+        inFlightDrawingJson = null;
+        dirty = true;
+        await handleStateFrame(version, peers, buf.subarray(29));
+      } else if (kind === MSG_PEERS && buf.length >= 5) {
+        updatePeers(view.getUint32(1, false));
+      } else if (kind === MSG_ACK && buf.length >= 25) {
+        serverVersion = Number(view.getBigUint64(1, false));
+        const created = Number(view.getBigUint64(9, false));
+        const updated = Number(view.getBigUint64(17, false));
+        updatePadDates(created, updated);
+        if (inFlightText !== null) lastSyncedText = inFlightText;
+        if (inFlightDrawing !== null) {
+          lastSyncedDrawing = inFlightDrawing;
+          lastSyncedDrawingJson = inFlightDrawingJson;
+        }
+        inFlight = false;
+        inFlightText = null;
+        inFlightDrawing = null;
+        inFlightDrawingJson = null;
+        if (hasUnsyncedChanges()) {
+          dirty = true;
+          flushSave();
+        } else {
+          dirty = false;
+          refreshStatus();
+        }
+      } else if (kind === MSG_ERROR) {
+        const msg = dec.decode(buf.subarray(1));
+        inFlight = false;
+        inFlightText = null;
+        inFlightDrawing = null;
+        inFlightDrawingJson = null;
+        dirty = hasUnsyncedChanges();
+        showBanner("Server: " + msg);
+        refreshStatus();
+      }
+    };
+
+    ws.onclose = () => {
+      connected = false;
+      hasDisconnected = true;
+      initialized = false;
+      if (inFlight) {
+        inFlight = false;
+        inFlightText = null;
+        inFlightDrawing = null;
+        inFlightDrawingJson = null;
+        dirty = true;
+      }
+      refreshStatus();
+      if (!locked) {
+        reconnectTimer = setTimeout(connect, reconnectDelay);
+        reconnectDelay = Math.min(reconnectDelay * 1.7, 10000);
+      }
+    };
+    ws.onerror = () => {};
+  }
+
+  function replaceRange(start, end, text, newSelStart, newSelEnd) {
+    const prev = editor.value;
+    editor.focus();
+    editor.setSelectionRange(start, end);
+    let ok = false;
+    try { ok = document.execCommand("insertText", false, text); } catch (_) { ok = false; }
+    if (!ok) editor.setRangeText(text, start, end, "end");
+    editor.setSelectionRange(newSelStart, newSelEnd);
+    const curr = editor.value;
+    if (remoteHighlights.length && curr !== prev) {
+      remoteHighlights = shiftHighlights(remoteHighlights, prev, curr);
+      renderHighlights();
+    }
+    lastEditorText = curr;
+    syncDocSize();
+    scheduleSave(false);
+  }
+
+  function lineBounds(val, start, end) {
+    const ls = val.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+    let le = val.indexOf("\n", end > start && val[end - 1] === "\n" ? end - 1 : end);
+    if (le === -1) le = val.length;
+    return [ls, le];
+  }
+
+  // Column selection (Shift+Alt+Arrows or Alt+Drag).
+  let colSel = null;
+  let colDragging = false;
+  let cachedMetrics = null;
+
+  function getEditorMetrics() {
+    const cs = getComputedStyle(editor);
+    const key = cs.font + "|" + cs.lineHeight + "|" + cs.paddingLeft + "|" + cs.paddingTop;
+    if (cachedMetrics && cachedMetrics.key === key) return cachedMetrics;
+    const probe = document.createElement("span");
+    probe.style.cssText =
+      "position:fixed;visibility:hidden;white-space:pre;font:" + cs.font + ";letter-spacing:" + cs.letterSpacing;
+    probe.textContent = "MMMMMMMMMM";
+    document.body.appendChild(probe);
+    const charW = probe.getBoundingClientRect().width / 10 || 9;
+    probe.remove();
+    const lineH = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.65 || 24.75;
+    cachedMetrics = {
+      key,
+      charW,
+      lineH,
+      padL: parseFloat(cs.paddingLeft) || 0,
+      padT: parseFloat(cs.paddingTop) || 0,
+    };
+    return cachedMetrics;
+  }
+
+  function posToLineCol(val, pos) {
+    const lines = val.slice(0, pos).split("\n");
+    return { line: lines.length - 1, col: lines[lines.length - 1].length };
+  }
+
+  function lineColToPos(val, line, col) {
+    const lines = val.split("\n");
+    const r = Math.max(0, Math.min(line, lines.length - 1));
+    let offset = 0;
+    for (let i = 0; i < r; i++) offset += lines[i].length + 1;
+    return offset + Math.min(Math.max(0, col), lines[r].length);
+  }
+
+  function normalizedColSel(sel) {
+    return {
+      top: Math.min(sel.anchorLine, sel.focusLine),
+      bottom: Math.max(sel.anchorLine, sel.focusLine),
+      left: Math.min(sel.anchorCol, sel.focusCol),
+      right: Math.max(sel.anchorCol, sel.focusCol),
+    };
+  }
+
+  function applyColumnEdit(val, sel, mode, text) {
+    const { top, bottom, left, right } = normalizedColSel(sel);
+    const lines = val.split("\n");
+    const clampedTop = Math.max(0, Math.min(top, lines.length - 1));
+    const clampedBottom = Math.max(clampedTop, Math.min(bottom, lines.length - 1));
+    const count = clampedBottom - clampedTop + 1;
+    let nextCol = left;
+
+    if (mode === "insert") {
+      const insertLines = text.split("\n");
+      const perLine = insertLines.length > 1;
+      for (let i = 0; i < count; i++) {
+        const idx = clampedTop + i;
+        const ins = perLine ? (insertLines[i] ?? "") : text;
+        let l = lines[idx];
+        if (l.length < left) l += " ".repeat(left - l.length);
+        lines[idx] = l.slice(0, left) + ins + l.slice(Math.min(right, l.length));
+      }
+      nextCol = left + (perLine ? 0 : text.length);
+    } else if (mode === "backspace") {
+      const delStart = left < right ? left : Math.max(0, left - 1);
+      const delEnd = left < right ? right : left;
+      for (let i = 0; i < count; i++) {
+        const idx = clampedTop + i;
+        const l = lines[idx];
+        if (l.length > delStart) lines[idx] = l.slice(0, delStart) + l.slice(Math.min(delEnd, l.length));
+      }
+      nextCol = delStart;
+    } else if (mode === "delete") {
+      const delEnd = left < right ? right : left + 1;
+      for (let i = 0; i < count; i++) {
+        const idx = clampedTop + i;
+        const l = lines[idx];
+        if (l.length > left) lines[idx] = l.slice(0, left) + l.slice(Math.min(delEnd, l.length));
+      }
+      nextCol = left;
+    }
+
+    return {
+      value: lines.join("\n"),
+      sel: { anchorLine: clampedTop, focusLine: clampedBottom, anchorCol: nextCol, focusCol: nextCol },
+    };
+  }
+
+  function extractColumnText(val, sel) {
+    const { top, bottom, left, right } = normalizedColSel(sel);
+    const lines = val.split("\n");
+    const out = [];
+    for (let r = top; r <= Math.min(bottom, lines.length - 1); r++) out.push(lines[r].slice(left, right));
+    return out.join("\n");
+  }
+
+  function renderColSel() {
+    if (!colSel) {
+      colOverlay.classList.remove("show");
+      return;
+    }
+    const { top, bottom, left, right } = normalizedColSel(colSel);
+    const m = getEditorMetrics();
+    colBox.style.left = (m.padL + left * m.charW) + "px";
+    colBox.style.top = (m.padT + top * m.lineH) + "px";
+    colBox.style.height = ((bottom - top + 1) * m.lineH) + "px";
+    colBox.style.width = Math.max(2, (right - left) * m.charW) + "px";
+    colBox.classList.toggle("caret", left === right);
+    colOverlay.classList.add("show");
+  }
+
+  function clearColSel() {
+    if (!colSel) return;
+    colSel = null;
+    colDragging = false;
+    colOverlay.classList.remove("show");
+  }
+
+  function clientPointToLineCol(clientX, clientY) {
+    const m = getEditorMetrics();
+    const rect = editor.getBoundingClientRect();
+    const lines = editor.value.split("\n");
+    const rawLine = Math.floor(((clientY - rect.top) / docScale - m.padT) / m.lineH);
+    const rawCol = Math.round(((clientX - rect.left) / docScale - m.padL) / m.charW);
+    return { line: Math.max(0, Math.min(rawLine, lines.length - 1)), col: Math.max(0, rawCol) };
+  }
+
+  window.addEventListener("resize", () => {
+    cachedMetrics = null;
+    syncDocSize();
+    renderColSel();
+  });
+  editor.addEventListener("focus", () => {
+    diagramCtrl.pauseDrawingForText();
+  });
+
+  editor.addEventListener("mousedown", (e) => {
+    if (locked) return;
+    if (e.altKey && e.button === 0) {
+      e.preventDefault();
+      editor.focus();
+      const pt = clientPointToLineCol(e.clientX, e.clientY);
+      colSel = { anchorLine: pt.line, anchorCol: pt.col, focusLine: pt.line, focusCol: pt.col };
+      colDragging = true;
+      const pos = lineColToPos(editor.value, pt.line, pt.col);
+      editor.setSelectionRange(pos, pos);
+      renderColSel();
+    } else {
+      clearColSel();
+    }
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!colDragging || !colSel) return;
+    const pt = clientPointToLineCol(e.clientX, e.clientY);
+    colSel.focusLine = pt.line;
+    colSel.focusCol = pt.col;
+    renderColSel();
+  });
+  window.addEventListener("mouseup", () => { colDragging = false; });
+
+  editor.addEventListener("paste", (e) => {
+    if (!colSel || locked) return;
+    const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+    e.preventDefault();
+    const res = applyColumnEdit(editor.value, colSel, "insert", text);
+    const pos = lineColToPos(res.value, res.sel.focusLine, res.sel.focusCol);
+    replaceRange(0, editor.value.length, res.value, pos, pos);
+    colSel = res.sel;
+    renderColSel();
+  });
+
+  editor.addEventListener("input", () => {
+    clearColSel();
+    const curr = editor.value;
+    if (remoteHighlights.length && curr !== lastEditorText) {
+      remoteHighlights = shiftHighlights(remoteHighlights, lastEditorText, curr);
+      renderHighlights();
+    }
+    lastEditorText = curr;
+    syncDocSize();
+    scheduleSave(false);
+  });
+
+  editor.addEventListener("keydown", (e) => {
+    if (locked) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const val = editor.value;
+    const start = editor.selectionStart;
+    const end = editor.selectionEnd;
+
+    if (
+      e.shiftKey && e.altKey && !mod &&
+      (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight")
+    ) {
+      e.preventDefault();
+      const lines = val.split("\n");
+      if (!colSel) {
+        const pt = posToLineCol(val, start);
+        colSel = { anchorLine: pt.line, anchorCol: pt.col, focusLine: pt.line, focusCol: pt.col };
+      }
+      if (e.key === "ArrowUp") colSel.focusLine = Math.max(0, colSel.focusLine - 1);
+      else if (e.key === "ArrowDown") colSel.focusLine = Math.min(lines.length - 1, colSel.focusLine + 1);
+      else if (e.key === "ArrowLeft") colSel.focusCol = Math.max(0, colSel.focusCol - 1);
+      else if (e.key === "ArrowRight") colSel.focusCol += 1;
+      const pos = lineColToPos(val, colSel.focusLine, colSel.focusCol);
+      editor.setSelectionRange(pos, pos);
+      renderColSel();
+      return;
+    }
+
+    if (colSel) {
+      if (e.key === "Escape") { e.preventDefault(); clearColSel(); return; }
+      if (mod && !e.shiftKey && !e.altKey && (e.key.toLowerCase() === "c" || e.key.toLowerCase() === "x")) {
+        e.preventDefault();
+        const blockText = extractColumnText(val, colSel);
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(blockText).catch(() => {});
+        if (e.key.toLowerCase() === "x") {
+          const res = applyColumnEdit(val, colSel, "delete", "");
+          const pos = lineColToPos(res.value, res.sel.focusLine, res.sel.focusCol);
+          replaceRange(0, val.length, res.value, pos, pos);
+          colSel = res.sel;
+          renderColSel();
+        }
+        return;
+      }
+      if (e.key === "Backspace" && !mod && !e.altKey) {
+        e.preventDefault();
+        const res = applyColumnEdit(val, colSel, "backspace", "");
+        const pos = lineColToPos(res.value, res.sel.focusLine, res.sel.focusCol);
+        replaceRange(0, val.length, res.value, pos, pos);
+        colSel = res.sel;
+        renderColSel();
+        return;
+      }
+      if (e.key === "Delete" && !mod && !e.altKey) {
+        e.preventDefault();
+        const res = applyColumnEdit(val, colSel, "delete", "");
+        const pos = lineColToPos(res.value, res.sel.focusLine, res.sel.focusCol);
+        replaceRange(0, val.length, res.value, pos, pos);
+        colSel = res.sel;
+        renderColSel();
+        return;
+      }
+      if (e.key === "Tab" && !mod && !e.altKey) {
+        e.preventDefault();
+        const res = applyColumnEdit(val, colSel, "insert", "   ");
+        const pos = lineColToPos(res.value, res.sel.focusLine, res.sel.focusCol);
+        replaceRange(0, val.length, res.value, pos, pos);
+        colSel = res.sel;
+        renderColSel();
+        return;
+      }
+      if (e.key.length === 1 && !mod && !e.altKey) {
+        e.preventDefault();
+        const res = applyColumnEdit(val, colSel, "insert", e.key);
+        const pos = lineColToPos(res.value, res.sel.focusLine, res.sel.focusCol);
+        replaceRange(0, val.length, res.value, pos, pos);
+        colSel = res.sel;
+        renderColSel();
+        return;
+      }
+      if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Enter") {
+        clearColSel();
+      }
+    }
+
+    if (e.key === "Tab" && !mod && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      replaceRange(start, end, "   ", start + 3, start + 3);
+      return;
+    }
+
+    if (mod && e.shiftKey && !e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      const [ls, le] = lineBounds(val, start, end);
+      const block = val.slice(ls, le);
+      if (e.key === "ArrowUp") {
+        if (ls === 0) return;
+        const prevStart = val.lastIndexOf("\n", ls - 2) + 1;
+        const prevLine = val.slice(prevStart, ls - 1);
+        const shift = prevLine.length + 1;
+        replaceRange(prevStart, le, block + "\n" + prevLine, start - shift, end - shift);
+      } else {
+        if (le >= val.length) return;
+        let nextEnd = val.indexOf("\n", le + 1);
+        if (nextEnd === -1) nextEnd = val.length;
+        const nextLine = val.slice(le + 1, nextEnd);
+        const shift = nextLine.length + 1;
+        replaceRange(ls, nextEnd, nextLine + "\n" + block, start + shift, end + shift);
+      }
+      return;
+    }
+
+    if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === "d") {
+      e.preventDefault();
+      if (start !== end) {
+        const sel = val.slice(start, end);
+        replaceRange(end, end, sel, end, end + sel.length);
+      } else {
+        const [ls, le] = lineBounds(val, start, end);
+        const line = val.slice(ls, le);
+        const shift = line.length + 1;
+        replaceRange(le, le, "\n" + line, start + shift, end + shift);
+      }
+      return;
+    }
+  });
+
+  window.addEventListener("online", () => {
+    if (!connected && !locked) connect();
+  });
+  window.addEventListener("offline", () => {
+    connected = false;
+    hasDisconnected = true;
+    refreshStatus();
+  });
+
+  async function saveDocumentAsTxt() {
+    const filename = (padId ? "coopad-" + padId.slice(0, 8) : "coopad") + ".txt";
+    const text = editor.value;
+    if (typeof window.showSaveFilePicker === "function") {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: filename,
+          types: [{ description: "Text file", accept: { "text/plain": [".txt"] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(text);
+        await writable.close();
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function wrapCanvasLine(ctx, text, maxW) {
+    if (!text) return [""];
+    if (ctx.measureText(text).width <= maxW) return [text];
+    const out = [];
+    const tokens = text.split(/(\s+)/);
+    let cur = "";
+    for (const tok of tokens) {
+      if (!tok) continue;
+      if (ctx.measureText(cur + tok).width <= maxW) {
+        cur += tok;
+      } else {
+        if (cur) {
+          out.push(cur);
+          cur = "";
+        }
+        if (ctx.measureText(tok).width <= maxW) {
+          cur = tok;
+        } else {
+          let chunk = "";
+          for (const ch of tok) {
+            if (chunk && ctx.measureText(chunk + ch).width > maxW) {
+              out.push(chunk);
+              chunk = ch;
+            } else {
+              chunk += ch;
+            }
+          }
+          cur = chunk;
+        }
+      }
+    }
+    if (cur || !out.length) out.push(cur);
+    return out;
+  }
+
+  async function saveDocumentAsPng() {
+    syncDocSize();
+    const w = Math.max(320, docSurface.clientWidth || stage.clientWidth || 1024);
+    const h = Math.max(240, docSurface.clientHeight || stage.clientHeight || 768);
+    const scale = Math.min(2, 8192 / Math.max(w, h));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.scale(scale, scale);
+
+    const rootCs = getComputedStyle(document.documentElement);
+    const bg = rootCs.getPropertyValue("--bg").trim() || "#f2eee7";
+    const fg = rootCs.getPropertyValue("--fg").trim() || "#4d4a44";
+    const strokeColors = {
+      default: rootCs.getPropertyValue("--stroke-default").trim() || fg,
+      red: rootCs.getPropertyValue("--stroke-red").trim() || "#dc4c4c",
+      blue: rootCs.getPropertyValue("--stroke-blue").trim() || "#4688e0",
+      green: rootCs.getPropertyValue("--stroke-green").trim() || "#38a156",
+    };
+
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const edCs = getComputedStyle(editor);
+    const fontSize = parseFloat(edCs.fontSize) || 15;
+    const lineH = parseFloat(edCs.lineHeight) || fontSize * 1.65;
+    const padL = parseFloat(edCs.paddingLeft) || 32;
+    const padR = parseFloat(edCs.paddingRight) || 32;
+    const padT = parseFloat(edCs.paddingTop) || 28;
+    const wrapOn = editor.classList.contains("wrap");
+    const maxTextW = Math.max(60, w - padL - padR);
+
+    ctx.font = edCs.font;
+    ctx.fillStyle = fg;
+    ctx.textBaseline = "top";
+    const yOffset = (lineH - fontSize) / 2;
+    let row = 0;
+    for (const rawLine of editor.value.split("\n")) {
+      const rendered = wrapOn ? wrapCanvasLine(ctx, rawLine, maxTextW) : [rawLine];
+      for (const line of rendered) {
+        if (line) ctx.fillText(line, padL, padT + row * lineH + yOffset);
+        row++;
+      }
+    }
+
+    ctx.lineWidth = 2.1;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (const s of drawing.strokes || []) {
+      const pts = s.pts;
+      if (!Array.isArray(pts) || pts.length < 2) continue;
+      const color = strokeColors[s.color] || strokeColors.default;
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      if (s.kind !== "pen" || pts.length === 2) {
+        const last = pts[pts.length - 1];
+        ctx.lineTo(last[0], last[1]);
+      } else {
+        for (let i = 1; i < pts.length - 1; i++) {
+          const mx = (pts[i][0] + pts[i + 1][0]) / 2;
+          const my = (pts[i][1] + pts[i + 1][1]) / 2;
+          ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
+        }
+        const last = pts[pts.length - 1];
+        ctx.lineTo(last[0], last[1]);
+      }
+      ctx.stroke();
+
+      if (s.kind === "arrow") {
+        const p1 = pts[0];
+        const p2 = pts[pts.length - 1];
+        const ang = Math.atan2(p2[1] - p1[1], p2[0] - p1[0]);
+        const len = 10;
+        ctx.beginPath();
+        ctx.moveTo(p2[0] - len * Math.cos(ang - 0.48), p2[1] - len * Math.sin(ang - 0.48));
+        ctx.lineTo(p2[0], p2[1]);
+        ctx.lineTo(p2[0] - len * Math.cos(ang + 0.48), p2[1] - len * Math.sin(ang + 0.48));
+        ctx.stroke();
+      }
+    }
+
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) return;
+    const filename = (padId ? "coopad-" + padId.slice(0, 8) : "coopad") + ".png";
+    if (typeof window.showSaveFilePicker === "function") {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: filename,
+          types: [{ description: "PNG image", accept: { "image/png": [".png"] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function setSaveMenuOpen(open) {
+    saveWrap.classList.toggle("open", open);
+    saveBtn.classList.toggle("active", open);
+    saveBtn.setAttribute("aria-expanded", String(open));
+  }
+
+  saveBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    setSaveMenuOpen(!saveWrap.classList.contains("open"));
+    saveBtn.blur();
+  });
+  saveTxtBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    setSaveMenuOpen(false);
+    if (hasUnsyncedChanges() || dirty) scheduleSave(true);
+    saveDocumentAsTxt();
+  });
+  savePngBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    setSaveMenuOpen(false);
+    if (hasUnsyncedChanges() || dirty) scheduleSave(true);
+    saveDocumentAsPng();
+  });
+  window.addEventListener("pointerdown", (ev) => {
+    if (saveWrap.classList.contains("open") && !saveWrap.contains(ev.target)) {
+      setSaveMenuOpen(false);
+    }
+  });
+
+  const SHARE_ICON = copyBtn.innerHTML;
+  const CHECK_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+  let copyFeedbackTimer = null;
+
+  async function sharePadLink() {
+    const isTouchDevice =
+      (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
+      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+    if (isTouchDevice && typeof navigator.share === "function") {
+      try {
+        await navigator.share({ title: "coopad", url: location.href });
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(location.href);
+      copyBtn.innerHTML = CHECK_ICON;
+      copyBtn.title = "Link copied!";
+      if (copyFeedbackTimer) clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = setTimeout(() => {
+        copyBtn.innerHTML = SHARE_ICON;
+        copyBtn.title = "Copy private share link (Alt+S)";
+        copyFeedbackTimer = null;
+      }, 1400);
+    } catch (_) {
+      prompt("Copy this private pad URL:", location.href);
+    }
+  }
+  copyBtn.addEventListener("click", sharePadLink);
+
+  function openNewPad() {
+    window.open("/", "_blank", "noopener");
+  }
+  newBtn.addEventListener("click", openNewPad);
+
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !aboutDialog.open) {
+      if (!e.shiftKey && (e.key.toLowerCase() === "s" || e.code === "KeyS")) {
+        e.preventDefault();
+        if (!locked) {
+          setSaveMenuOpen(false);
+          if (hasUnsyncedChanges() || dirty) scheduleSave(true);
+          saveDocumentAsTxt();
+        }
+        return;
+      }
+      if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") {
+        e.preventDefault();
+        zoomAt(Math.round((docScale + 0.1) * 10) / 10, stage.clientWidth / 2, stage.clientHeight / 2);
+        return;
+      }
+      if (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") {
+        e.preventDefault();
+        zoomAt(Math.round((docScale - 0.1) * 10) / 10, stage.clientWidth / 2, stage.clientHeight / 2);
+        return;
+      }
+      if (e.key === "0" || e.code === "Digit0" || e.code === "Numpad0") {
+        e.preventDefault();
+        zoomAt(1, stage.clientWidth / 2, stage.clientHeight / 2);
+        return;
+      }
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const k = e.key.toLowerCase();
+      if (k === "n" || e.code === "KeyN") { e.preventDefault(); openNewPad(); return; }
+      if (k === "s" || e.code === "KeyS") { e.preventDefault(); sharePadLink(); return; }
+      if (k === "d" || e.code === "KeyD") { e.preventDefault(); diagramCtrl.toggleDrawMode(); return; }
+      if (k === "p" || e.code === "KeyP") { e.preventDefault(); setSaveMenuOpen(false); if (hasUnsyncedChanges() || dirty) scheduleSave(true); saveDocumentAsPng(); return; }
+    }
+    if (e.key === "Escape" && saveWrap.classList.contains("open")) {
+      setSaveMenuOpen(false);
+      return;
+    }
+    if (document.activeElement !== editor && !aboutDialog.open) {
+      diagramCtrl.handleKeydown(e);
+    }
+  });
+
+  aboutBtn.addEventListener("click", () => aboutDialog.showModal());
+  aboutClose.addEventListener("click", () => aboutDialog.close());
+  aboutDialog.addEventListener("click", (e) => { if (e.target === aboutDialog) aboutDialog.close(); });
+
+  async function init() {
+    if (!window.crypto || !window.crypto.subtle) {
+      locked = true;
+      editor.disabled = true;
+      showBanner("Web Crypto API requires HTTPS or localhost. Open via HTTPS to enable end-to-end encryption.");
+      refreshStatus();
+      return;
+    }
+
+    let pathId = location.pathname.replace(/^\/+|\/+$/g, "");
+    let keyB64 = location.hash.startsWith("#") ? location.hash.slice(1) : "";
+
+    if (!pathId) {
+      pathId = randomB64Url(16);
+      keyB64 = randomB64Url(32);
+      history.replaceState(null, "", "/" + pathId + "#" + keyB64);
+    }
+
+    if (!/^[A-Za-z0-9_-]{16,32}$/.test(pathId)) {
+      locked = true;
+      editor.disabled = true;
+      showBanner("Invalid pad URL.");
+      refreshStatus();
+      return;
+    }
+
+    try {
+      const keyBytes = fromB64Url(keyB64);
+      if (keyBytes.length !== 32) throw new Error("wrong key length");
+      cryptoKey = await crypto.subtle.importKey(
+        "raw",
+        keyBytes,
+        { name: "AES-GCM" },
+        false,
+        ["encrypt", "decrypt"]
+      );
+    } catch (_) {
+      locked = true;
+      editor.disabled = true;
+      showBanner("Missing or invalid encryption key in URL (#key). Cannot decrypt or edit this pad.");
+      refreshStatus();
+      return;
+    }
+
+    padId = pathId;
+    padIdBytes = enc.encode(padId);
+    connect();
+  }
+
+  applyWrap(activeWrap());
+  init();
+})();

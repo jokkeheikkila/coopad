@@ -1,0 +1,10 @@
+/target
+/data
+.env
+*.db
+*.db-wal
+*.db-shm
+TODO.md
+CLAUDE.md
+docker-compose.override.yml
+

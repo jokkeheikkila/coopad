@@ -1,0 +1,10 @@
+target
+data
+.git
+.env
+.github
+tests
+README.md
+docker-compose.yml
+litestream.yml
+.env.example

@@ -1,0 +1,48 @@
+services:
+  coopad:
+    build: .
+    container_name: coopad
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      DATA_DIR: /data
+      MAX_PAD_BYTES: 262144
+      MAX_CONNS_PER_IP: 20
+    volumes:
+      - coopad_data:/data
+    mem_limit: 64m
+
+  litestream:
+    image: litestream/litestream:0.3
+    container_name: coopad-litestream
+    profiles:
+      - backup
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+    env_file:
+      - .env
+    volumes:
+      - coopad_data:/data
+      - ./litestream.yml:/etc/litestream.yml:ro
+    mem_limit: 64m
+    depends_on:
+      - coopad
+
+volumes:
+  coopad_data:

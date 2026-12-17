@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { webcrypto } from "node:crypto";
+
+const diagramsJs = fs.readFileSync(new URL("../static/diagrams.js", import.meta.url), "utf8");
+const appJs = fs.readFileSync(new URL("../static/app.js", import.meta.url), "utf8");
+
+// Verify overall syntax of both frontend modules first.
+new Function(diagramsJs);
+new Function(appJs);
+
+// Load CoopadDiagrams directly from static/diagrams.js.
+const stubWindow = {};
+new Function("window", diagramsJs)(stubWindow);
+const diagHelpers = stubWindow.CoopadDiagrams;
+
+// Extract pure crypto, diff, cursor, and 3-way merge functions from static/app.js.
+const helpers = new Function(
+  "crypto",
+  "diagHelpers",
+  `
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  const { sanitizeDrawing } = diagHelpers;
+  let padIdBytes = null;
+  let cryptoKey = null;
+  ${appJs.match(/function toB64Url[\s\S]*?function randomB64Url[\s\S]*?\n  \}/)[0]}
+  ${appJs.match(/async function encryptPayload[\s\S]*?async function decryptPayload[\s\S]*?\n  \}/)[0]}
+  ${appJs.match(/function diffBounds[\s\S]*?function adjustPos[\s\S]*?\n  \}/)[0]}
+  ${appJs.match(/function shiftHighlights[\s\S]*?\n  \}/)[0]}
+  ${appJs.match(/function mergeThreeWay[\s\S]*?\n  \}/)[0]}
+  ${appJs.match(/function normalizedColSel[\s\S]*?function extractColumnText[\s\S]*?\n  \}/)[0]}
+  return {
+    setContext(id, key) { padIdBytes = enc.encode(id); cryptoKey = key; },
+    toB64Url, fromB64Url, randomB64Url,
+    encryptPayload, decryptPayload,
+    diffBounds, adjustPos, shiftHighlights, mergeThreeWay,
+    applyColumnEdit, extractColumnText,
+    ...diagHelpers
+  };
+  `
+)(webcrypto, diagHelpers);
+
+async function makeKey() {
+  const raw = new Uint8Array(32);
+  webcrypto.getRandomValues(raw);
+  return webcrypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+// 1. Special characters round-trip through AES-256-GCM + versioned JSON envelope.
+{
+  const key = await makeKey();
+  helpers.setContext("SpecialCharsPad00001", key);
+
+  const tricky = [
+    "Finnish: ÄäÖöÅå € § ½",
+    "Emojis & ZWJ: 🚀🔥👨‍👩‍👧‍👦🏳️‍🌈👍🏽",
+    "CJK & RTL: 日本語 한국어 العربية עברית",
+    "Escapes: \"double\" 'single' `backtick` \\backslash\\ \t\r\n\0",
+    "Injection: '; DROP TABLE pads; -- <script>alert(1)</script> ${1+1}",
+  ].join("\n");
+
+  const ct = await helpers.encryptPayload(tricky);
+  const plain = (await helpers.decryptPayload(ct)).text;
+  assert.equal(plain, tricky);
+
+  // Wrong key must fail decryption.
+  const wrongKey = await makeKey();
+  helpers.setContext("SpecialCharsPad00001", wrongKey);
+  await assert.rejects(() => helpers.decryptPayload(ct));
+
+  // Wrong pad_id (AAD mismatch) must fail decryption.
+  helpers.setContext("DifferentPadId000002", key);
+  await assert.rejects(() => helpers.decryptPayload(ct));
+}
+
+// 2. Large text addition (150 KB) and complete deletion back to empty string.
+{
+  const key = await makeKey();
+  helpers.setContext("LargeTextPad00000001", key);
+
+  const huge = "ÄäÖö🚀 line of text 0123456789\n".repeat(4500);
+  assert.ok(huge.length > 130_000);
+
+  const ctHuge = await helpers.encryptPayload(huge);
+  assert.equal((await helpers.decryptPayload(ctHuge)).text, huge);
+
+  // Clear entire document to empty string.
+  const ctEmpty = await helpers.encryptPayload("");
+  assert.ok(ctEmpty.length >= 28);
+  assert.equal((await helpers.decryptPayload(ctEmpty)).text, "");
+
+  // Cursor adjustment on huge paste & huge delete.
+  const [p1, s1] = helpers.diffBounds("", huge);
+  assert.equal(helpers.adjustPos(0, p1, 0 - s1, huge.length - s1, huge.length), 0);
+  const [p2, s2] = helpers.diffBounds(huge, "");
+  assert.equal(helpers.adjustPos(50_000, p2, huge.length - s2, 0 - s2, -huge.length), 0);
+}
+
+// 3. 10 simulated users concurrently editing different lines of the same document.
+{
+  const baseLines = Array.from({ length: 10 }, (_, i) => `Line ${i}: initial`);
+  let serverDoc = baseLines.join("\n");
+  const baseSnapshot = serverDoc;
+
+  // Each of 10 users edits their own line concurrently from the same base snapshot.
+  const userEdits = Array.from({ length: 10 }, (_, i) => {
+    const lines = [...baseLines];
+    lines[i] = `Line ${i}: edited by user ${i} ✨`;
+    return lines.join("\n");
+  });
+
+  for (const localEdit of userEdits) {
+    serverDoc = helpers.mergeThreeWay(baseSnapshot, localEdit, serverDoc);
+  }
+
+  for (let i = 0; i < 10; i++) {
+    assert.ok(
+      serverDoc.includes(`Line ${i}: edited by user ${i} ✨`),
+      `Missing edit from user ${i}`
+    );
+  }
+}
+
+// 4. Column selection: multi-line insert, delete, backspace, extract, and multi-line paste.
+{
+  const doc = "alpha\nbeta\ngamma";
+  const sel = { anchorLine: 0, anchorCol: 0, focusLine: 2, focusCol: 0 };
+
+  // Multi-caret typing at col 0 across all 3 lines.
+  const r1 = helpers.applyColumnEdit(doc, sel, "insert", "- ");
+  assert.equal(r1.value, "- alpha\n- beta\n- gamma");
+  assert.equal(r1.sel.anchorCol, 2);
+
+  // Extract rectangular block [0..2] across lines 0..2.
+  const blockSel = { anchorLine: 0, anchorCol: 0, focusLine: 2, focusCol: 2 };
+  assert.equal(helpers.extractColumnText(r1.value, blockSel), "- \n- \n- ");
+
+  // Delete selected column block.
+  const r2 = helpers.applyColumnEdit(r1.value, blockSel, "delete", "");
+  assert.equal(r2.value, "alpha\nbeta\ngamma");
+
+  // Multi-line column paste onto lines of varying length (pads short lines).
+  const r3 = helpers.applyColumnEdit("a\nbb\nccc", { anchorLine: 0, anchorCol: 3, focusLine: 2, focusCol: 3 }, "insert", "1\n2\n3");
+  assert.equal(r3.value, "a  1\nbb 2\nccc3");
+}
+
+// 5. Remote highlight span shifting across local edits & deletions.
+{
+  const spans = [{ start: 6, end: 11, remainingMs: 20000, fading: false }]; // "world" in "hello world"
+  // Insert before highlight -> shifts right by 4.
+  const s1 = helpers.shiftHighlights(spans, "hello world", "hey hello world");
+  assert.deepEqual([s1[0].start, s1[0].end], [10, 15]);
+  // Insert after highlight -> unchanged.
+  const s2 = helpers.shiftHighlights(spans, "hello world", "hello world!!!");
+  assert.deepEqual([s2[0].start, s2[0].end], [6, 11]);
+  // Delete highlighted text -> span removed.
+  const s3 = helpers.shiftHighlights(spans, "hello world", "hello ");
+  assert.equal(s3.length, 0);
+}
+
+// 6. v2 E2EE envelope with vector strokes: empty v1 fallback, RDP simplification, path generation, sanitization, 3-way merge, and bounds.
+{
+  const key = await makeKey();
+  helpers.setContext("VectorStrokePad00001", key);
+
+  // Empty drawing uses compact v1 (53 bytes for empty text).
+  const ctEmpty = await helpers.encryptPayload("", { strokes: [] });
+  assert.equal(ctEmpty.length, 53);
+  assert.deepEqual(await helpers.decryptPayload(ctEmpty), {
+    text: "",
+    drawing: { strokes: [] },
+  });
+
+  // Straight collinear points simplify down to 2 endpoints.
+  const linePts = [[0, 0], [10, 0], [20, 0], [30, 0], [40, 0]];
+  assert.deepEqual(helpers.simplifyPoints(linePts, 1.5), [[0, 0], [40, 0]]);
+
+  // Curved path retains key corner point.
+  const cornerPts = [[0, 0], [20, 0], [40, 40]];
+  assert.equal(helpers.simplifyPoints(cornerPts, 1.5).length, 3);
+
+  // Path generation: straight line vs smoothed pen curve.
+  assert.equal(helpers.strokePathD({ kind: "line", pts: [[10, 20], [50, 60]] }), "M10 20L50 60");
+  const curveD = helpers.strokePathD({ kind: "pen", pts: [[0, 0], [10, 20], [30, 20], [40, 0]] });
+  assert.ok(curveD.startsWith("M0 0Q10 20") && curveD.endsWith("L40 0"));
+
+  // Sanitization validates colors, trims invalid strokes, ignores legacy nodes/edges, and clamps line/arrow to 2 endpoints.
+  const rawStrokes = {
+    nodes: [{ id: "legacy", kind: "box", x: 100, y: 100, label: "Old" }],
+    strokes: [
+      { id: "s1", kind: "pen", color: "default", pts: [[10.4, 20.6], [30, 40], [50, 35]] },
+      { id: "s2", kind: "line", color: "red", pts: [[5, 5], [15, 15], [100, 100]] },
+      { id: "s3", kind: "arrow", color: "unknown-color", pts: [[10, 10], [80, 20]] },
+      { id: "s_bad", kind: "pen", color: "blue", pts: [[1, 1]] }, // too few points
+    ],
+  };
+
+  const ct = await helpers.encryptPayload("Notes with sketches", rawStrokes);
+  const dec = await helpers.decryptPayload(ct);
+  assert.equal(dec.text, "Notes with sketches");
+  assert.equal(dec.drawing.strokes.length, 3);
+  assert.equal("nodes" in dec.drawing, false);
+  assert.deepEqual(dec.drawing.strokes[0].pts[0], [10, 21]);
+  assert.deepEqual(dec.drawing.strokes[1].pts, [[5, 5], [100, 100]]);
+  assert.equal(dec.drawing.strokes[2].color, "default");
+
+  // 3-way merge: local moves s1 while remote adds green stroke s4.
+  const base = dec.drawing;
+  const local = JSON.parse(JSON.stringify(base));
+  local.strokes[0].pts = local.strokes[0].pts.map(([x, y]) => [x + 25, y + 10]);
+  const remote = JSON.parse(JSON.stringify(base));
+  remote.strokes.push({ id: "s4", kind: "pen", color: "green", pts: [[10, 10], [20, 30]] });
+  const merged = helpers.mergeDrawingThreeWay(base, local, remote);
+  assert.equal(merged.strokes.length, 4);
+  assert.deepEqual(merged.strokes.find((s) => s.id === "s1").pts[0], [35, 31]);
+  assert.equal(merged.strokes.find((s) => s.id === "s4").color, "green");
+
+  // drawingBounds computes scroll canvas bounds with padding from strokes.
+  const bounds = helpers.drawingBounds(merged);
+  assert.ok(bounds.maxX >= 148 && bounds.maxY >= 196);
+  assert.deepEqual(helpers.drawingBounds({ strokes: [] }), { maxX: 0, maxY: 0 });
+}
+
+console.log("All frontend tests passed!");
