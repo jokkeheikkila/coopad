@@ -170,30 +170,39 @@ html, body {
   background: transparent;
   pointer-events: none;
   touch-action: none;
+  -webkit-tap-highlight-color: transparent;
 }
 #draw-svg.placing {
   pointer-events: auto;
-  cursor: crosshair;
 }
-#draw-svg.tool-eraser .diag-stroke:hover path.vis,
-#draw-svg.tool-eraser .diag-stroke:hover polyline.head { stroke: var(--err); }
 .diag-stroke {
   pointer-events: none;
 }
 #draw-svg.draw-open .diag-stroke {
   pointer-events: auto;
-  cursor: pointer;
 }
-#draw-svg.tool-draw .diag-stroke {
-  cursor: crosshair;
-}
-#draw-svg.tool-select .diag-stroke,
-#draw-svg.shift-held .diag-stroke {
-  cursor: grab;
-}
-#draw-svg.tool-eraser,
-#draw-svg.tool-eraser .diag-stroke {
-  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M19 20H7L3 16a1.5 1.5 0 0 1 0-2.1l9.9-9.9a1.5 1.5 0 0 1 2.1 0l6 6a1.5 1.5 0 0 1 0 2.1L14 19' fill='%23f7f4ee' stroke='%232c2925' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M6 11l7 7' stroke='%232c2925' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") 4 17, pointer;
+@media (hover: hover) and (pointer: fine) {
+  #draw-svg.placing {
+    cursor: crosshair;
+  }
+  #draw-svg.draw-open .diag-stroke {
+    cursor: pointer;
+  }
+  #draw-svg.tool-draw .diag-stroke {
+    cursor: crosshair;
+  }
+  #draw-svg.tool-select .diag-stroke,
+  #draw-svg.shift-held .diag-stroke {
+    cursor: grab;
+  }
+  #draw-svg.tool-eraser .diag-stroke:hover path.vis,
+  #draw-svg.tool-eraser .diag-stroke:hover polyline.head {
+    stroke: var(--err);
+  }
+  #draw-svg.tool-eraser,
+  #draw-svg.tool-eraser .diag-stroke {
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M19 20H7L3 16a1.5 1.5 0 0 1 0-2.1l9.9-9.9a1.5 1.5 0 0 1 2.1 0l6 6a1.5 1.5 0 0 1 0 2.1L14 19' fill='%23f7f4ee' stroke='%232c2925' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M6 11l7 7' stroke='%232c2925' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") 4 17, crosshair;
+  }
 }
 .diag-stroke path.hit {
   stroke: transparent;
@@ -263,6 +272,11 @@ html, body {
 .diag-btn:focus-visible {
   outline: 1.5px solid var(--accent);
   outline-offset: 1px;
+}
+.diag-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+  pointer-events: none;
 }
 .diag-tool-wrap, .bar-tool-wrap {
   position: relative;
@@ -535,6 +549,9 @@ kbd {
     flex-direction: column;
     align-items: flex-end;
   }
+}
+@media (hover: none) and (pointer: coarse) {
+  .dlg-shortcuts { display: none; }
 }
 @media (max-width: 600px) and (pointer: coarse) {
   #dock { right: 10px; bottom: 14px; gap: 6px; }

@@ -97,6 +97,43 @@
     return { strokes };
   }
 
+  function cloneStroke(s) {
+    return {
+      id: s.id,
+      kind: s.kind,
+      color: s.color,
+      pts: s.pts.map(([x, y]) => [x, y]),
+    };
+  }
+
+  function applyUndoEntry(dr, entry) {
+    if (!dr || !entry) return false;
+    if (!Array.isArray(dr.strokes)) dr.strokes = [];
+    if (entry.kind === "add") {
+      const before = dr.strokes.length;
+      dr.strokes = dr.strokes.filter((s) => s.id !== entry.id);
+      return dr.strokes.length !== before;
+    }
+    if (entry.kind === "delete") {
+      let added = false;
+      for (const s of entry.strokes || []) {
+        if (dr.strokes.length >= 500) break;
+        if (!dr.strokes.some((x) => x.id === s.id)) {
+          dr.strokes.push(cloneStroke(s));
+          added = true;
+        }
+      }
+      return added;
+    }
+    if (entry.kind === "move") {
+      const target = dr.strokes.find((s) => s.id === entry.id);
+      if (!target || !Array.isArray(entry.origPts) || entry.origPts.length < 2) return false;
+      target.pts = entry.origPts.map(([x, y]) => [x, y]);
+      return true;
+    }
+    return false;
+  }
+
   function cloneDrawing(dr) {
     return sanitizeDrawing(JSON.parse(JSON.stringify(dr || { strokes: [] })));
   }
@@ -191,6 +228,37 @@
     let activeDrawAction = null;
     let pendingDrawRender = false;
     let shiftHeld = false;
+    const MAX_UNDO = 100;
+    const undoStack = [];
+    let undoBtn = null;
+
+    function pushUndo(entry) {
+      undoStack.push(entry);
+      if (undoStack.length > MAX_UNDO) undoStack.shift();
+    }
+
+    function undoLastAction() {
+      if (isLocked() || !undoStack.length) return false;
+      colorPickerTool = null;
+      const dr = getDrawing();
+      let applied = false;
+      while (undoStack.length) {
+        const entry = undoStack.pop();
+        if (applyUndoEntry(dr, entry)) {
+          if (entry.kind === "add" && selectedStrokeId === entry.id) {
+            selectedStrokeId = null;
+          }
+          applied = true;
+          break;
+        }
+      }
+      renderToolbar();
+      if (applied) {
+        renderSvgOnly();
+        onMutated();
+      }
+      return applied;
+    }
 
     function maybeExpandForPoint(x, y, clientX, clientY) {
       if (!stage || !docSurface) return;
@@ -232,19 +300,29 @@
       } else if (act.kind === "drag-stroke" && act.changed) {
         act.stroke.pts = act.origPts.map(([x, y]) => [x, y]);
         renderSvgOnly();
+      } else if (act.kind === "erase" && act.erased && act.erased.length) {
+        const dr = getDrawing();
+        if (!Array.isArray(dr.strokes)) dr.strokes = [];
+        for (const s of act.erased) {
+          if (!dr.strokes.some((x) => x.id === s.id)) dr.strokes.push(s);
+        }
+        renderSvgOnly();
       }
     }
 
     function deleteStroke(id, skipMutate) {
       const dr = getDrawing();
-      const before = (dr.strokes || []).length;
-      dr.strokes = (dr.strokes || []).filter((s) => s.id !== id);
-      if (dr.strokes.length === before) return false;
+      const strokes = dr.strokes || [];
+      const target = strokes.find((s) => s.id === id);
+      if (!target) return null;
+      const removed = cloneStroke(target);
+      dr.strokes = strokes.filter((s) => s.id !== id);
       if (selectedStrokeId === id) selectedStrokeId = null;
+      if (!skipMutate) pushUndo({ kind: "delete", strokes: [removed] });
       renderSvgOnly();
       renderToolbar();
       if (!skipMutate) onMutated();
-      return true;
+      return removed;
     }
 
     const toolButtons = new Map();
@@ -255,6 +333,19 @@
       drawToolsEl.textContent = "";
       colorSwatchButtons.length = 0;
       for (const td of TOOL_DEFS) {
+        if (td.id === "eraser") {
+          undoBtn = document.createElement("button");
+          undoBtn.type = "button";
+          undoBtn.className = "diag-btn";
+          undoBtn.title = "Undo last drawing action (Ctrl+Z)";
+          undoBtn.setAttribute("aria-label", "Undo last drawing action");
+          undoBtn.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
+          undoBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            undoLastAction();
+          });
+          drawToolsEl.appendChild(undoBtn);
+        }
         const hasColor = COLOR_TOOLS.has(td.id);
         const btn = document.createElement("button");
         btn.type = "button";
@@ -353,6 +444,9 @@
         const active = sw.dataset.color === drawColor;
         sw.classList.toggle("active", active);
         sw.setAttribute("aria-pressed", String(active));
+      }
+      if (undoBtn) {
+        undoBtn.disabled = isLocked() || undoStack.length === 0;
       }
     }
 
@@ -470,8 +564,8 @@
             ev.stopPropagation();
             ev.preventDefault();
             editor.blur();
-            deleteStroke(s.id, true);
-            activeDrawAction = { kind: "erase", changed: true };
+            const removed = deleteStroke(s.id, true);
+            activeDrawAction = { kind: "erase", changed: Boolean(removed), erased: removed ? [removed] : [] };
             return;
           }
           if (ev.shiftKey || !drawTool || drawTool === "select") {
@@ -543,6 +637,13 @@
     }
 
     function handleKeydown(e) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === "z" || e.code === "KeyZ")) {
+        if (undoStack.length) {
+          e.preventDefault();
+          undoLastAction();
+          return true;
+        }
+      }
       if (selectedStrokeId && (e.key === "Delete" || e.key === "Backspace")) {
         e.preventDefault();
         deleteStroke(selectedStrokeId);
@@ -562,7 +663,8 @@
       } else if (drawTool === "eraser") {
         ev.preventDefault();
         ev.stopPropagation();
-        activeDrawAction = { kind: "erase", changed: false };
+        editor.blur();
+        activeDrawAction = { kind: "erase", changed: false, erased: [] };
       } else if (selectedStrokeId) {
         selectedStrokeId = null;
         render();
@@ -628,7 +730,11 @@
         const el = document.elementFromPoint(ev.clientX, ev.clientY);
         const stG = el && el.closest ? el.closest(".diag-stroke") : null;
         if (stG && stG.dataset && stG.dataset.id) {
-          if (deleteStroke(stG.dataset.id, true)) act.changed = true;
+          const removed = deleteStroke(stG.dataset.id, true);
+          if (removed) {
+            act.changed = true;
+            act.erased.push(removed);
+          }
         }
       }
     });
@@ -661,13 +767,26 @@
             pts: pts.slice(0, 400),
           };
           dr.strokes.push(stroke);
+          pushUndo({ kind: "add", id: stroke.id });
           selectedStrokeId = stroke.id;
           onMutated();
         }
         pendingDrawRender = false;
         render();
       } else {
-        if (act.changed) onMutated();
+        if (act.changed) {
+          if (act.kind === "drag-stroke") {
+            pushUndo({
+              kind: "move",
+              id: act.stroke.id,
+              origPts: act.origPts.map(([x, y]) => [x, y]),
+            });
+          } else if (act.kind === "erase" && act.erased && act.erased.length) {
+            pushUndo({ kind: "delete", strokes: act.erased });
+          }
+          renderToolbar();
+          onMutated();
+        }
         if (pendingDrawRender) {
           pendingDrawRender = false;
           render();
@@ -713,6 +832,7 @@
     drawingBounds,
     sanitizeDrawing,
     cloneDrawing,
+    applyUndoEntry,
     mergeDrawingThreeWay,
     createDiagramController,
   };

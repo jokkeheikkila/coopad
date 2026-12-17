@@ -222,4 +222,31 @@ async function makeKey() {
   assert.deepEqual(helpers.drawingBounds({ strokes: [] }), { maxX: 0, maxY: 0 });
 }
 
+// 6. Client-side drawing undo (add, move, delete) without disturbing other strokes.
+{
+  const s1 = { id: "s1", kind: "pen", color: "default", pts: [[10, 10], [30, 30]] };
+  const s2 = { id: "s2", kind: "line", color: "red", pts: [[20, 20], [80, 40]] };
+  const peerStroke = { id: "peer1", kind: "arrow", color: "blue", pts: [[5, 5], [50, 50]] };
+  const dr = { strokes: [s1, peerStroke] };
+
+  // Undo add removes only the added stroke and keeps peerStroke.
+  dr.strokes.push(s2);
+  assert.equal(helpers.applyUndoEntry(dr, { kind: "add", id: "s2" }), true);
+  assert.deepEqual(dr.strokes.map((s) => s.id), ["s1", "peer1"]);
+  // Undoing an already-removed stroke returns false (no-op).
+  assert.equal(helpers.applyUndoEntry(dr, { kind: "add", id: "s2" }), false);
+
+  // Undo move restores original points without touching peerStroke.
+  dr.strokes[0].pts = [[110, 110], [130, 130]];
+  assert.equal(helpers.applyUndoEntry(dr, { kind: "move", id: "s1", origPts: [[10, 10], [30, 30]] }), true);
+  assert.deepEqual(dr.strokes[0].pts, [[10, 10], [30, 30]]);
+  assert.equal(helpers.applyUndoEntry(dr, { kind: "move", id: "missing", origPts: [[0, 0], [1, 1]] }), false);
+
+  // Undo delete restores grouped erased strokes without duplicating existing ones.
+  dr.strokes = [peerStroke];
+  assert.equal(helpers.applyUndoEntry(dr, { kind: "delete", strokes: [s1, s2] }), true);
+  assert.deepEqual(dr.strokes.map((s) => s.id), ["peer1", "s1", "s2"]);
+  assert.equal(helpers.applyUndoEntry(dr, { kind: "delete", strokes: [s1, s2] }), false);
+}
+
 console.log("All frontend tests passed!");
