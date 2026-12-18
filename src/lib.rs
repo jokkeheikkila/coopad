@@ -17,7 +17,7 @@ use tokio::sync::broadcast;
 
 use crate::db::{Db, DbError, SaveOutcome};
 use crate::guard::{
-    build_nav_set_cookie, is_https_request, mint_ws_ticket, unix_now,
+    build_nav_set_cookie, is_https_request, is_link_preview_bot, mint_ws_ticket, unix_now,
     validate_document_navigation, validate_session_handshake, validate_static_asset,
     validate_ws_handshake,
 };
@@ -50,6 +50,35 @@ User-agent: CCBot\nDisallow: /\n\n\
 User-agent: Google-Extended\nDisallow: /\n\n\
 User-agent: Bytespider\nDisallow: /\n";
 const X_ROBOTS_ALL: &str = "noindex, nofollow, noarchive, nosnippet, noimageindex";
+const PREVIEW_INDEX_HTML: &str = "\
+<!DOCTYPE html>\n\
+<html lang=\"en\">\n\
+<head>\n\
+<meta charset=\"utf-8\">\n\
+<meta name=\"robots\" content=\"noindex, nofollow, noarchive\">\n\
+<meta name=\"description\" content=\"Secure co-op pad for writing and drawing.\">\n\
+<meta property=\"og:type\" content=\"website\">\n\
+<meta property=\"og:site_name\" content=\"coopad\">\n\
+<meta property=\"og:title\" content=\"coopad\">\n\
+<meta property=\"og:description\" content=\"Secure co-op pad for writing and drawing.\">\n\
+<meta name=\"theme-color\" content=\"#f2eee7\">\n\
+<title>coopad</title>\n\
+</head>\n\
+<body></body>\n\
+</html>\n";
+const PREVIEW_PAD_HTML: &str = "\
+<!DOCTYPE html>\n\
+<html lang=\"en\">\n\
+<head>\n\
+<meta charset=\"utf-8\">\n\
+<meta name=\"robots\" content=\"noindex, nofollow, noarchive\">\n\
+<meta name=\"description\" content=\"Secure co-op pad for writing and drawing.\">\n\
+<meta property=\"og:type\" content=\"website\">\n\
+<meta property=\"og:description\" content=\"Secure co-op pad for writing and drawing.\">\n\
+<meta name=\"theme-color\" content=\"#f2eee7\">\n\
+</head>\n\
+<body></body>\n\
+</html>\n";
 const PERMISSIONS_POLICY: &str =
     "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()";
 const CSP_HEADER: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -273,7 +302,33 @@ async fn serve_favicon(headers: HeaderMap) -> Response {
     StatusCode::NO_CONTENT.into_response()
 }
 
+fn preview_html_response(is_pad: bool) -> Response {
+    let body = if is_pad {
+        PREVIEW_PAD_HTML
+    } else {
+        PREVIEW_INDEX_HTML
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (
+                header::HeaderName::from_static("x-robots-tag"),
+                "noindex, nofollow, noarchive",
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 fn html_response(headers: &HeaderMap, state: &AppState, is_pad: bool) -> Response {
+    if is_link_preview_bot(headers) {
+        return preview_html_response(is_pad);
+    }
     let Some(ua) = validate_document_navigation(headers) else {
         return forbidden_response();
     };

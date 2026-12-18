@@ -727,9 +727,6 @@ async fn blocks_crawlers_bots_cli_clients_and_headless_browsers() {
         "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
         "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)",
         "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)",
-        "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)",
-        "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",
-        "WhatsApp/2.24.6.77 A",
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36",
         "Mozilla/5.0 (X11; Linux x86_64) Playwright/1.48 AppleWebKit/537.36",
     ];
@@ -754,6 +751,65 @@ async fn blocks_crawlers_bots_cli_clients_and_headless_browsers() {
         )
         .await;
         assert!(asset_resp.starts_with("HTTP/1.1 403"));
+    }
+
+    // Messaging link-preview bots receive minimal static OG metadata without cookies or app access.
+    let preview_uas = [
+        "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)",
+        "Mozilla/5.0 (Windows NT 6.1; WOW64) SkypeUriPreview Preview/0.5",
+        "WhatsApp/2.24.6.77 A",
+        "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",
+        "TelegramBot (like TwitterBot)",
+        "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+    ];
+    let pad_id = "AbCdEf1234567890_xYz";
+    for ua in preview_uas {
+        let root_resp = raw_http(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: coopad.net\r\nUser-Agent: {ua}\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        let (root_hdrs, root_body) = split_http_response(&root_resp);
+        assert!(
+            root_hdrs.starts_with("HTTP/1.1 200"),
+            "expected 200 preview on / for '{ua}', got: {}",
+            root_hdrs.lines().next().unwrap_or("")
+        );
+        assert!(!root_hdrs.to_ascii_lowercase().contains("set-cookie:"));
+        assert!(root_body.contains(r#"<meta property="og:title" content="coopad">"#));
+        assert!(root_body.contains(r#"<meta property="og:description" content="Secure co-op pad for writing and drawing.">"#));
+        assert!(!root_body.contains("<script"));
+
+        let pad_resp = raw_http(
+            addr,
+            &format!(
+                "GET /{pad_id} HTTP/1.1\r\nHost: coopad.net\r\nUser-Agent: {ua}\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        let (pad_hdrs, pad_body) = split_http_response(&pad_resp);
+        assert!(
+            pad_hdrs.starts_with("HTTP/1.1 200"),
+            "expected 200 preview on /{pad_id} for '{ua}', got: {}",
+            pad_hdrs.lines().next().unwrap_or("")
+        );
+        assert!(!pad_hdrs.to_ascii_lowercase().contains("set-cookie:"));
+        assert!(pad_body.contains(r#"<meta property="og:description" content="Secure co-op pad for writing and drawing.">"#));
+        assert!(!pad_body.contains(r#"property="og:title""#));
+        assert!(!pad_body.contains("<title>"));
+        assert!(!pad_body.contains("<script"));
+
+        let asset_resp = raw_http(
+            addr,
+            &format!("GET /app.js HTTP/1.1\r\nHost: coopad.net\r\nUser-Agent: {ua}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            asset_resp.starts_with("HTTP/1.1 403"),
+            "preview bot '{ua}' must still be blocked from /app.js"
+        );
     }
 
     // Spoofed browser UA without Accept: text/html (e.g. curl -A) is blocked.

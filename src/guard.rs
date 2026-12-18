@@ -95,6 +95,7 @@ const BLOCKED_UA_SUBSTRINGS: &[&str] = &[
     "facebookexternalhit",
     "facebookcatalog",
     "meta-externalagent",
+    "meta-externalfetcher",
     "twitterbot",
     "discordbot",
     "telegrambot",
@@ -106,6 +107,9 @@ const BLOCKED_UA_SUBSTRINGS: &[&str] = &[
     "embedly",
     "vkshare",
     "skypeuripreview",
+    "microsoftpreview",
+    "microsoft-teams",
+    "whatsapp/",
     "bitlybot",
     "uptimerobot",
     "pingdom",
@@ -113,6 +117,39 @@ const BLOCKED_UA_SUBSTRINGS: &[&str] = &[
     "datadog",
     "newrelic",
 ];
+
+/// Substrings identifying messaging/social link-preview unfurlers that receive
+/// a minimal static Open Graph metadata response (without cookies or app access).
+const LINK_PREVIEW_UA_SUBSTRINGS: &[&str] = &[
+    "discordbot",
+    "skypeuripreview",
+    "microsoftpreview",
+    "microsoft-teams",
+    "whatsapp/",
+    "slackbot-linkexpanding",
+    "telegrambot",
+    "facebookexternalhit",
+    "meta-externalfetcher",
+    "twitterbot",
+    "linkedinbot",
+    "viber",
+];
+
+/// Returns `true` if the request comes from a recognized messaging/social link-preview
+/// unfurler (Discord, Microsoft Teams, WhatsApp, Signal, Slack, Telegram, iMessage, etc.).
+pub fn is_link_preview_bot(headers: &HeaderMap) -> bool {
+    let Some(ua) = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let ua = ua.trim();
+    if ua.is_empty() || ua.len() > 512 {
+        return false;
+    }
+    let lower = ua.to_ascii_lowercase();
+    LINK_PREVIEW_UA_SUBSTRINGS
+        .iter()
+        .any(|pat| lower.contains(pat))
+}
 
 pub fn unix_now() -> u64 {
     SystemTime::now()
