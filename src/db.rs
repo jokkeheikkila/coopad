@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{backup::Backup, params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{backup::Backup, params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 pub const DEFAULT_MAX_DB_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -311,6 +311,115 @@ impl Db {
         })
         .await?
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbStats {
+    pub pad_count: u64,
+    pub total_ciphertext_bytes: u64,
+    pub avg_ciphertext_bytes: u64,
+    pub min_ciphertext_bytes: u64,
+    pub max_ciphertext_bytes: u64,
+    pub updated_24h: u64,
+    pub updated_7d: u64,
+    pub updated_30d: u64,
+    pub accessed_24h: u64,
+    pub accessed_7d: u64,
+    pub accessed_30d: u64,
+    pub db_file_bytes: u64,
+    pub wal_file_bytes: u64,
+    pub allocated_bytes: u64,
+    pub freelist_bytes: u64,
+}
+
+/// Reads aggregate database statistics using a read-only WAL-safe connection
+/// without blocking active writers.
+pub fn database_stats(path: &Path) -> Result<DbStats, DbError> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_millis(5000))?;
+    let _ = conn.pragma_update(None, "cache_size", -2000);
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let cut_24h = now - 86_400;
+    let cut_7d = now - 7 * 86_400;
+    let cut_30d = now - 30 * 86_400;
+
+    let (
+        pad_count,
+        total_bytes,
+        avg_bytes,
+        min_bytes,
+        max_bytes,
+        updated_24h,
+        updated_7d,
+        updated_30d,
+        accessed_24h,
+        accessed_7d,
+        accessed_30d,
+    ): (i64, i64, f64, i64, i64, i64, i64, i64, i64, i64, i64) = conn.query_row(
+        "SELECT
+            COUNT(*),
+            COALESCE(SUM(length(ciphertext)), 0),
+            COALESCE(AVG(length(ciphertext)), 0.0),
+            COALESCE(MIN(length(ciphertext)), 0),
+            COALESCE(MAX(length(ciphertext)), 0),
+            COALESCE(SUM(CASE WHEN updated_at >= ?1 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN updated_at >= ?2 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN updated_at >= ?3 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN last_accessed_at >= ?1 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN last_accessed_at >= ?2 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN last_accessed_at >= ?3 THEN 1 ELSE 0 END), 0)
+         FROM pads",
+        params![cut_24h, cut_7d, cut_30d],
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        },
+    )?;
+
+    let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    let page_count: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+    let freelist_count: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+
+    let db_file_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let wal_path = Path::new(&format!("{}-wal", path.display())).to_path_buf();
+    let wal_file_bytes = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+
+    let ps = page_size.max(0) as u64;
+    Ok(DbStats {
+        pad_count: pad_count.max(0) as u64,
+        total_ciphertext_bytes: total_bytes.max(0) as u64,
+        avg_ciphertext_bytes: avg_bytes.max(0.0).round() as u64,
+        min_ciphertext_bytes: min_bytes.max(0) as u64,
+        max_ciphertext_bytes: max_bytes.max(0) as u64,
+        updated_24h: updated_24h.max(0) as u64,
+        updated_7d: updated_7d.max(0) as u64,
+        updated_30d: updated_30d.max(0) as u64,
+        accessed_24h: accessed_24h.max(0) as u64,
+        accessed_7d: accessed_7d.max(0) as u64,
+        accessed_30d: accessed_30d.max(0) as u64,
+        db_file_bytes,
+        wal_file_bytes,
+        allocated_bytes: ps.saturating_mul(page_count.max(0) as u64),
+        freelist_bytes: ps.saturating_mul(freelist_count.max(0) as u64),
+    })
 }
 
 /// Performs a WAL-safe online SQLite backup from `src` to `dst`.

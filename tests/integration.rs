@@ -2,7 +2,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::http::{HeaderMap, HeaderValue};
-use coopad::db::{backup_database, Db, SaveOutcome};
+use coopad::db::{backup_database, database_stats, Db, SaveOutcome};
 use coopad::{
     build_router, extract_client_ip, is_valid_pad_id, AppState, MSG_ACK, MSG_CONFLICT, MSG_ERROR,
     MSG_PEERS, MSG_STATE,
@@ -951,6 +951,43 @@ async fn enforces_new_pad_creation_rate_limit_and_proxy_ip_extraction() {
     }
     assert!(hit_create_limit, "rapid new-pad creation from one IP must be throttled");
 
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+}
+
+#[tokio::test]
+async fn database_stats_reports_counts_and_sizes() {
+    let db_path = temp_db_path("stats");
+    let db = Db::open(&db_path).expect("open db");
+
+    let empty = database_stats(&db_path).expect("empty stats");
+    assert_eq!(empty.pad_count, 0);
+    assert_eq!(empty.total_ciphertext_bytes, 0);
+    assert_eq!(empty.avg_ciphertext_bytes, 0);
+    assert_eq!(empty.max_ciphertext_bytes, 0);
+
+    db.save_pad("StatsPad0000000001".to_string(), 0, vec![0xAA; 100])
+        .await
+        .unwrap();
+    db.save_pad("StatsPad0000000002".to_string(), 0, vec![0xBB; 300])
+        .await
+        .unwrap();
+    db.save_pad("StatsPad0000000003".to_string(), 0, vec![0xCC; 500])
+        .await
+        .unwrap();
+
+    let stats = database_stats(&db_path).expect("populated stats");
+    assert_eq!(stats.pad_count, 3);
+    assert_eq!(stats.total_ciphertext_bytes, 900);
+    assert_eq!(stats.avg_ciphertext_bytes, 300);
+    assert_eq!(stats.min_ciphertext_bytes, 100);
+    assert_eq!(stats.max_ciphertext_bytes, 500);
+    assert_eq!(stats.updated_24h, 3);
+    assert_eq!(stats.accessed_24h, 3);
+    assert!(stats.allocated_bytes > 0);
+
+    drop(db);
     let _ = std::fs::remove_file(&db_path);
     let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));

@@ -2,7 +2,7 @@ use std::env;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use coopad::db::{backup_database, Db, DEFAULT_MAX_DB_BYTES};
+use coopad::db::{backup_database, database_stats, Db, DEFAULT_MAX_DB_BYTES};
 use coopad::{build_router, AppState, DEFAULT_MAX_CONNS_PER_IP, DEFAULT_MAX_PAD_BYTES};
 
 #[tokio::main]
@@ -22,6 +22,45 @@ async fn main() {
             std::process::exit(1);
         }
         println!("Backup written to {dst}");
+        return;
+    }
+
+    if args.get(1).map(String::as_str) == Some("--stats") {
+        let db_path = match args.get(2) {
+            Some(p) => PathBuf::from(p),
+            None => {
+                let data_dir = env::var("DATA_DIR").unwrap_or_else(|_| "/data".to_string());
+                PathBuf::from(data_dir).join("coopad.db")
+            }
+        };
+        let stats = match database_stats(&db_path) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Failed to read stats from {}: {err}", db_path.display());
+                std::process::exit(1);
+            }
+        };
+        println!("coopad database stats ({})", db_path.display());
+        println!("  Pads:          {}", stats.pad_count);
+        println!("  Total data:    {}", format_bytes(stats.total_ciphertext_bytes));
+        println!("  Average pad:   {}", format_bytes(stats.avg_ciphertext_bytes));
+        println!("  Smallest pad:  {}", format_bytes(stats.min_ciphertext_bytes));
+        println!("  Biggest pad:   {}", format_bytes(stats.max_ciphertext_bytes));
+        println!(
+            "  Updated:       {} (24h) / {} (7d) / {} (30d)",
+            stats.updated_24h, stats.updated_7d, stats.updated_30d
+        );
+        println!(
+            "  Accessed:      {} (24h) / {} (7d) / {} (30d)",
+            stats.accessed_24h, stats.accessed_7d, stats.accessed_30d
+        );
+        println!(
+            "  Disk size:     {} db + {} wal (allocated {}, free {})",
+            format_bytes(stats.db_file_bytes),
+            format_bytes(stats.wal_file_bytes),
+            format_bytes(stats.allocated_bytes),
+            format_bytes(stats.freelist_bytes),
+        );
         return;
     }
 
@@ -102,4 +141,20 @@ async fn shutdown_signal() {
         _ = terminate => {},
     }
     eprintln!("Shutting down cleanly...");
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.2} GiB ({bytes} B)", b / GIB)
+    } else if b >= MIB {
+        format!("{:.2} MiB ({bytes} B)", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} KiB ({bytes} B)", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
 }

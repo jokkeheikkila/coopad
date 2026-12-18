@@ -68,3 +68,7 @@ node tests/frontend_tests.mjs
    ```bash
    docker exec coopad /coopad --backup /data/coopad.db /data/snapshot.db
    ```
+6. To inspect aggregate database stats (pad count, average/max size, activity, disk usage):
+   ```bash
+   docker exec coopad /coopad --stats
+   ```
