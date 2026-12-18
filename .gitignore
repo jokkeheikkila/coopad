@@ -5,6 +5,7 @@
 *.db-wal
 *.db-shm
 TODO.md
+AGENTS.md
 CLAUDE.md
 docker-compose.override.yml
 
