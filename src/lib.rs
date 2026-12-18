@@ -1,21 +1,27 @@
 pub mod db;
+pub mod guard;
 pub mod hub;
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use bytes::{BufMut, Bytes, BytesMut};
 use tokio::sync::broadcast;
 
-use crate::db::{Db, SaveOutcome};
-use crate::hub::{BroadcastMsg, ConnectionGuard, Hub};
+use crate::db::{Db, DbError, SaveOutcome};
+use crate::guard::{
+    build_nav_set_cookie, is_https_request, mint_ws_ticket, unix_now,
+    validate_document_navigation, validate_session_handshake, validate_static_asset,
+    validate_ws_handshake,
+};
+use crate::hub::{BroadcastMsg, ConnectionGuard, Hub, TokenBucket};
 
 pub const MSG_STATE: u8 = 0x01;
 pub const MSG_PEERS: u8 = 0x02;
@@ -34,8 +40,37 @@ const DIAGRAMS_JS: &str = include_str!("../static/diagrams.js");
 const APP_JS: &str = include_str!("../static/app.js");
 const FAVICON_SVG: &str = include_str!("../static/favicon.svg");
 const MANIFEST_JSON: &str = include_str!("../static/manifest.webmanifest");
-const ROBOTS_TXT: &str = "User-agent: *\nDisallow: /\n";
-const CSP_HEADER: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const ROBOTS_TXT: &str = "\
+User-agent: *\nDisallow: /\n\n\
+User-agent: GPTBot\nDisallow: /\n\n\
+User-agent: ChatGPT-User\nDisallow: /\n\n\
+User-agent: OAI-SearchBot\nDisallow: /\n\n\
+User-agent: ClaudeBot\nDisallow: /\n\n\
+User-agent: CCBot\nDisallow: /\n\n\
+User-agent: Google-Extended\nDisallow: /\n\n\
+User-agent: Bytespider\nDisallow: /\n";
+const X_ROBOTS_ALL: &str = "noindex, nofollow, noarchive, nosnippet, noimageindex";
+const PERMISSIONS_POLICY: &str =
+    "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()";
+const CSP_HEADER: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+static PAD_HTML: OnceLock<String> = OnceLock::new();
+
+fn pad_html() -> &'static str {
+    PAD_HTML.get_or_init(|| {
+        INDEX_HTML
+            .lines()
+            .filter(|line| {
+                let t = line.trim();
+                t != "<meta property=\"og:site_name\" content=\"coopad\">"
+                    && t != "<meta property=\"og:title\" content=\"coopad\">"
+                    && t != "<title>coopad</title>"
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    })
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -43,6 +78,7 @@ pub struct AppState {
     pub hub: Arc<Hub>,
     pub max_pad_bytes: usize,
     pub max_saves_per_sec: f64,
+    pub trust_proxy: bool,
 }
 
 impl AppState {
@@ -52,7 +88,13 @@ impl AppState {
             hub: Arc::new(Hub::new(max_conns_per_ip)),
             max_pad_bytes,
             max_saves_per_sec: 20.0,
+            trust_proxy: false,
         }
+    }
+
+    pub fn with_trust_proxy(mut self, trust_proxy: bool) -> Self {
+        self.trust_proxy = trust_proxy;
+        self
     }
 }
 
@@ -67,6 +109,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/favicon.svg", get(serve_favicon_svg))
         .route("/favicon.ico", get(serve_favicon))
         .route("/manifest.webmanifest", get(serve_manifest))
+        .route("/session/{pad_id}", post(create_session))
         .route("/ws/{pad_id}", get(ws_handler))
         .route("/{pad_id}", get(serve_pad))
         .with_state(state)
@@ -138,86 +181,107 @@ pub fn encode_conflict(
     buf.freeze()
 }
 
+fn forbidden_response() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::HeaderName::from_static("x-robots-tag"), X_ROBOTS_ALL),
+        ],
+        "browser access required",
+    )
+        .into_response()
+}
+
 async fn health() -> &'static str {
     "ok"
 }
 
 async fn serve_robots() -> impl IntoResponse {
     (
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::HeaderName::from_static("x-robots-tag"), X_ROBOTS_ALL),
+        ],
         ROBOTS_TXT,
     )
 }
 
-async fn serve_manifest() -> impl IntoResponse {
+fn asset_response(headers: &HeaderMap, content_type: &'static str, cache: &'static str, body: &'static str) -> Response {
+    if !validate_static_asset(headers) {
+        return forbidden_response();
+    }
     (
         [
-            (header::CONTENT_TYPE, "application/manifest+json; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, cache),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::HeaderName::from_static("x-robots-tag"), X_ROBOTS_ALL),
         ],
+        body,
+    )
+        .into_response()
+}
+
+async fn serve_manifest(headers: HeaderMap) -> Response {
+    asset_response(
+        &headers,
+        "application/manifest+json; charset=utf-8",
+        "no-cache",
         MANIFEST_JSON,
     )
 }
 
-async fn serve_style_css() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        STYLE_CSS,
-    )
+async fn serve_style_css(headers: HeaderMap) -> Response {
+    asset_response(&headers, "text/css; charset=utf-8", "no-cache", STYLE_CSS)
 }
 
-async fn serve_diagrams_js() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
+async fn serve_diagrams_js(headers: HeaderMap) -> Response {
+    asset_response(
+        &headers,
+        "application/javascript; charset=utf-8",
+        "no-cache",
         DIAGRAMS_JS,
     )
 }
 
-async fn serve_app_js() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
+async fn serve_app_js(headers: HeaderMap) -> Response {
+    asset_response(
+        &headers,
+        "application/javascript; charset=utf-8",
+        "no-cache",
         APP_JS,
     )
 }
 
-async fn serve_favicon_svg() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
+async fn serve_favicon_svg(headers: HeaderMap) -> Response {
+    asset_response(
+        &headers,
+        "image/svg+xml; charset=utf-8",
+        "public, max-age=86400",
         FAVICON_SVG,
     )
 }
 
-async fn serve_favicon() -> StatusCode {
-    StatusCode::NO_CONTENT
+async fn serve_favicon(headers: HeaderMap) -> Response {
+    if !validate_static_asset(&headers) {
+        return forbidden_response();
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
-fn html_response(is_pad: bool) -> Response {
-    let body = if is_pad {
-        INDEX_HTML
-            .replace("<meta property=\"og:site_name\" content=\"coopad\">\n", "")
-            .replace("<meta property=\"og:title\" content=\"coopad\">\n", "")
-            .replace("<title>coopad</title>\n", "")
-    } else {
-        INDEX_HTML.to_owned()
+fn html_response(headers: &HeaderMap, state: &AppState, is_pad: bool) -> Response {
+    let Some(ua) = validate_document_navigation(headers) else {
+        return forbidden_response();
     };
-    (
+    let body: &'static str = if is_pad { pad_html() } else { INDEX_HTML };
+    let secure = is_https_request(headers, state.trust_proxy);
+    let cookie = build_nav_set_cookie(ua, state.db.session_secret(), unix_now(), secure);
+
+    let mut resp = (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
@@ -226,43 +290,56 @@ fn html_response(is_pad: bool) -> Response {
             (header::X_FRAME_OPTIONS, "DENY"),
             (header::CONTENT_SECURITY_POLICY, CSP_HEADER),
             (
-                header::HeaderName::from_static("x-robots-tag"),
-                "noindex, nofollow, noarchive",
+                header::HeaderName::from_static("permissions-policy"),
+                PERMISSIONS_POLICY,
             ),
+            (header::HeaderName::from_static("x-robots-tag"), X_ROBOTS_ALL),
         ],
         body,
     )
-        .into_response()
+        .into_response();
+
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    resp
 }
 
-async fn serve_index() -> Response {
-    html_response(false)
+async fn serve_index(headers: HeaderMap, State(state): State<AppState>) -> Response {
+    html_response(&headers, &state, false)
 }
 
-async fn serve_pad(Path(pad_id): Path<String>) -> Response {
+async fn serve_pad(
+    Path(pad_id): Path<String>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Response {
     if !is_valid_pad_id(&pad_id) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    html_response(true)
+    html_response(&headers, &state, true)
 }
 
-fn extract_client_ip(headers: &HeaderMap, addr: SocketAddr) -> IpAddr {
-    // Behind a single trusted reverse proxy, the rightmost X-Forwarded-For entry
-    // is the direct peer address appended by the proxy.
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(ip) = xff
-            .rsplit(',')
-            .map(str::trim)
-            .find_map(|s| s.parse::<IpAddr>().ok())
-        {
-            return ip;
+pub fn extract_client_ip(headers: &HeaderMap, addr: SocketAddr, trust_proxy: bool) -> IpAddr {
+    if trust_proxy {
+        // Behind a single trusted reverse proxy, the rightmost X-Forwarded-For entry
+        // is the direct peer address appended by the proxy. Slice raw bytes from the
+        // last comma so malformed UTF-8 in attacker-controlled prefixes cannot force
+        // a fallback to the proxy container's own IP.
+        if let Some(xff) = headers.get("x-forwarded-for") {
+            if let Some(last_part) = xff.as_bytes().rsplit(|&b| b == b',').next() {
+                if let Ok(s) = std::str::from_utf8(last_part) {
+                    if let Ok(ip) = s.trim().parse::<IpAddr>() {
+                        return ip;
+                    }
+                }
+            }
         }
     }
     addr.ip()
 }
 
-async fn ws_handler(
-    ws: WebSocketUpgrade,
+async fn create_session(
     Path(pad_id): Path<String>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
@@ -271,8 +348,67 @@ async fn ws_handler(
     if !is_valid_pad_id(&pad_id) {
         return (StatusCode::BAD_REQUEST, "invalid pad id").into_response();
     }
+    let now = unix_now();
+    let Some(ua) = validate_session_handshake(&headers, state.db.session_secret(), now) else {
+        return forbidden_response();
+    };
+    let client_ip = extract_client_ip(&headers, addr, state.trust_proxy);
+    if !state.hub.allow_ip_session(client_ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
+    }
 
-    let client_ip = extract_client_ip(&headers, addr);
+    let ticket = mint_ws_ticket(&pad_id, ua, state.db.session_secret(), now);
+    let secure = is_https_request(&headers, state.trust_proxy);
+    let cookie = build_nav_set_cookie(ua, state.db.session_secret(), now, secure);
+
+    let mut resp = (
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::HeaderName::from_static("x-robots-tag"), X_ROBOTS_ALL),
+        ],
+        ticket,
+    )
+        .into_response();
+
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+fn extract_ticket_param(uri: &Uri) -> Option<&str> {
+    let q = uri.query()?;
+    q.split('&').find_map(|pair| pair.strip_prefix("t="))
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    Path(pad_id): Path<String>,
+    uri: Uri,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Response {
+    if !is_valid_pad_id(&pad_id) {
+        return (StatusCode::BAD_REQUEST, "invalid pad id").into_response();
+    }
+
+    let Some(ticket) = extract_ticket_param(&uri) else {
+        return forbidden_response();
+    };
+    if !validate_ws_handshake(
+        &headers,
+        &pad_id,
+        ticket,
+        state.db.session_secret(),
+        unix_now(),
+    ) {
+        return forbidden_response();
+    }
+
+    let client_ip = extract_client_ip(&headers, addr, state.trust_proxy);
     if !state.hub.try_acquire_ip(client_ip) {
         return (StatusCode::TOO_MANY_REQUESTS, "too many connections").into_response();
     }
@@ -282,43 +418,13 @@ async fn ws_handler(
 
     ws.max_message_size(max_frame)
         .max_frame_size(max_frame)
-        .on_upgrade(move |socket| handle_socket(socket, pad_id, state, guard))
-}
-
-struct TokenBucket {
-    tokens: f64,
-    capacity: f64,
-    refill_per_sec: f64,
-    last: Instant,
-}
-
-impl TokenBucket {
-    fn new(rate_per_sec: f64, burst: f64) -> Self {
-        Self {
-            tokens: burst,
-            capacity: burst,
-            refill_per_sec: rate_per_sec,
-            last: Instant::now(),
-        }
-    }
-
-    fn allow(&mut self) -> bool {
-        let now = Instant::now();
-        let elapsed = now.duration_since(self.last).as_secs_f64();
-        self.last = now;
-        self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.capacity);
-        if self.tokens >= 1.0 {
-            self.tokens -= 1.0;
-            true
-        } else {
-            false
-        }
-    }
+        .on_upgrade(move |socket| handle_socket(socket, pad_id, client_ip, state, guard))
 }
 
 async fn handle_socket(
     mut socket: WebSocket,
     pad_id: String,
+    client_ip: IpAddr,
     state: AppState,
     mut guard: ConnectionGuard,
 ) {
@@ -383,8 +489,12 @@ async fn handle_socket(
                             let _ = socket.send(Message::Binary(encode_error("note exceeds size limit"))).await;
                             continue;
                         }
-                        if !bucket.allow() {
+                        if !bucket.allow() || !state.hub.allow_ip_save(client_ip) {
                             let _ = socket.send(Message::Binary(encode_error("rate limit exceeded"))).await;
+                            continue;
+                        }
+                        if expected_version == 0 && !state.hub.allow_ip_create(client_ip) {
+                            let _ = socket.send(Message::Binary(encode_error("new pad rate limit exceeded"))).await;
                             continue;
                         }
 
@@ -430,6 +540,10 @@ async fn handle_socket(
                                 if socket.send(Message::Binary(frame)).await.is_err() {
                                     break;
                                 }
+                            }
+                            Err(DbError::StorageFull) => {
+                                eprintln!("db storage full on save for {pad_id}");
+                                let _ = socket.send(Message::Binary(encode_error("server storage capacity reached"))).await;
                             }
                             Err(err) => {
                                 eprintln!("db save error for {pad_id}: {err}");

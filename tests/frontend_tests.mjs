@@ -222,7 +222,7 @@ async function makeKey() {
   assert.deepEqual(helpers.drawingBounds({ strokes: [] }), { maxX: 0, maxY: 0 });
 }
 
-// 6. Client-side drawing undo (add, move, delete) without disturbing other strokes.
+// 7. Client-side drawing undo (add, move, delete) without disturbing other strokes.
 {
   const s1 = { id: "s1", kind: "pen", color: "default", pts: [[10, 10], [30, 30]] };
   const s2 = { id: "s2", kind: "line", color: "red", pts: [[20, 20], [80, 40]] };
@@ -247,6 +247,24 @@ async function makeKey() {
   assert.equal(helpers.applyUndoEntry(dr, { kind: "delete", strokes: [s1, s2] }), true);
   assert.deepEqual(dr.strokes.map((s) => s.id), ["peer1", "s1", "s2"]);
   assert.equal(helpers.applyUndoEntry(dr, { kind: "delete", strokes: [s1, s2] }), false);
+}
+
+// 8. UTF-16 emoji surrogate pairs never split mid-pair during diffing, highlights, or 3-way merge.
+{
+  // 🚀 (\uD83D\uDE80) and 🔥 (\uD83D\uDD25) share high surrogate \uD83D.
+  const [pre1, suf1] = helpers.diffBounds("🚀", "🔥");
+  assert.equal(pre1, 0);
+  assert.equal(suf1, 0);
+
+  // 😀 (\uD83D\uDE00) and 🪀 (\uD83E\uDE00) share low surrogate \uDE00.
+  const [pre2, suf2] = helpers.diffBounds("😀", "🪀");
+  assert.equal(pre2, 0);
+  assert.equal(suf2, 0);
+
+  // Concurrent replacement of 😀 -> 😁 (\uD83D\uDE01) vs 😀 -> 🪀 (\uD83E\uDE00)
+  // must resolve cleanly to remote ("🪀") instead of splicing half-surrogates (\uD83E\uDE01).
+  const merged = helpers.mergeThreeWay("😀", "😁", "🪀");
+  assert.equal(merged, "🪀");
 }
 
 console.log("All frontend tests passed!");

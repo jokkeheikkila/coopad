@@ -428,7 +428,6 @@ html, body {
     color: var(--link);
     background: var(--remote-bg);
   }
-  .diag-btn.danger:hover { color: var(--err); }
   .color-swatch:hover { background: var(--hover); }
 }
 dialog {
@@ -525,6 +524,7 @@ kbd {
 .dlg-foot a:hover { text-decoration: underline; }
 .theme-toggle { gap: 6px; padding: 4px 8px; }
 #zoom-pill {
+  appearance: none;
   position: fixed;
   top: 12px;
   right: 12px;
@@ -533,9 +533,11 @@ kbd {
   align-items: center;
   padding: 5px 10px;
   border-radius: 999px;
-  background: var(--pill);
+  background: var(--pill-bg);
   border: 1px solid var(--pill-border);
   backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  font: inherit;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--fg);
@@ -543,7 +545,7 @@ kbd {
   user-select: none;
 }
 #zoom-pill.show { display: inline-flex; }
-#zoom-pill:hover { background: var(--btn-hover); }
+#zoom-pill:hover { background: var(--hover); }
 @media (max-width: 620px) {
   #dock {
     flex-direction: column;

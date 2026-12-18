@@ -1,11 +1,61 @@
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 use tokio::sync::broadcast;
+
+pub struct TokenBucket {
+    tokens: f64,
+    capacity: f64,
+    refill_per_sec: f64,
+    last: Instant,
+}
+
+impl TokenBucket {
+    pub fn new(rate_per_sec: f64, burst: f64) -> Self {
+        Self {
+            tokens: burst,
+            capacity: burst,
+            refill_per_sec: rate_per_sec,
+            last: Instant::now(),
+        }
+    }
+
+    pub fn allow(&mut self) -> bool {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.capacity);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+struct IpRateState {
+    saves: TokenBucket,
+    creates: TokenBucket,
+    sessions: TokenBucket,
+    last_seen: Instant,
+}
+
+impl IpRateState {
+    fn new() -> Self {
+        Self {
+            saves: TokenBucket::new(50.0, 160.0),
+            creates: TokenBucket::new(0.5, 15.0),
+            sessions: TokenBucket::new(2.0, 25.0),
+            last_seen: Instant::now(),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum BroadcastMsg {
@@ -44,6 +94,7 @@ impl Room {
 pub struct Hub {
     rooms: DashMap<String, Arc<Room>>,
     ip_conns: DashMap<IpAddr, usize>,
+    ip_rates: DashMap<IpAddr, IpRateState>,
     next_client_id: AtomicU64,
     max_conns_per_ip: usize,
 }
@@ -53,9 +104,39 @@ impl Hub {
         Self {
             rooms: DashMap::new(),
             ip_conns: DashMap::new(),
+            ip_rates: DashMap::new(),
             next_client_id: AtomicU64::new(1),
             max_conns_per_ip,
         }
+    }
+
+    fn maybe_prune_ip_rates(&self) {
+        if self.ip_rates.len() > 4096 {
+            let cutoff = Duration::from_secs(300);
+            self.ip_rates
+                .retain(|_, state| state.last_seen.elapsed() < cutoff);
+        }
+    }
+
+    pub fn allow_ip_save(&self, ip: IpAddr) -> bool {
+        self.maybe_prune_ip_rates();
+        let mut entry = self.ip_rates.entry(ip).or_insert_with(IpRateState::new);
+        entry.last_seen = Instant::now();
+        entry.saves.allow()
+    }
+
+    pub fn allow_ip_create(&self, ip: IpAddr) -> bool {
+        self.maybe_prune_ip_rates();
+        let mut entry = self.ip_rates.entry(ip).or_insert_with(IpRateState::new);
+        entry.last_seen = Instant::now();
+        entry.creates.allow()
+    }
+
+    pub fn allow_ip_session(&self, ip: IpAddr) -> bool {
+        self.maybe_prune_ip_rates();
+        let mut entry = self.ip_rates.entry(ip).or_insert_with(IpRateState::new);
+        entry.last_seen = Instant::now();
+        entry.sessions.allow()
     }
 
     pub fn next_client_id(&self) -> u64 {

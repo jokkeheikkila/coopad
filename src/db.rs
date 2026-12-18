@@ -4,9 +4,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{backup::Backup, params, Connection, OptionalExtension, TransactionBehavior};
 
+pub const DEFAULT_MAX_DB_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
+    session_secret: [u8; 32],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +40,7 @@ pub enum DbError {
     Sqlite(rusqlite::Error),
     Join(tokio::task::JoinError),
     Io(std::io::Error),
+    StorageFull,
 }
 
 impl std::fmt::Display for DbError {
@@ -45,6 +49,7 @@ impl std::fmt::Display for DbError {
             Self::Sqlite(e) => write!(f, "sqlite error: {e}"),
             Self::Join(e) => write!(f, "blocking task error: {e}"),
             Self::Io(e) => write!(f, "io error: {e}"),
+            Self::StorageFull => write!(f, "database storage limit reached"),
         }
     }
 }
@@ -53,6 +58,11 @@ impl std::error::Error for DbError {}
 
 impl From<rusqlite::Error> for DbError {
     fn from(err: rusqlite::Error) -> Self {
+        if let rusqlite::Error::SqliteFailure(ffi_err, _) = &err {
+            if ffi_err.code == rusqlite::ErrorCode::DiskFull {
+                return Self::StorageFull;
+            }
+        }
         Self::Sqlite(err)
     }
 }
@@ -71,6 +81,10 @@ impl From<std::io::Error> for DbError {
 
 impl Db {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DbError> {
+        Self::open_with_max_bytes(path, DEFAULT_MAX_DB_BYTES)
+    }
+
+    pub fn open_with_max_bytes(path: impl AsRef<Path>, max_db_bytes: u64) -> Result<Self, DbError> {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -96,8 +110,20 @@ impl Db {
                 updated_at       INTEGER NOT NULL,
                 last_accessed_at INTEGER NOT NULL
             ) WITHOUT ROWID;
+
+            CREATE TABLE IF NOT EXISTS server_meta (
+                key   TEXT PRIMARY KEY,
+                value BLOB NOT NULL
+            ) WITHOUT ROWID;
             ",
         )?;
+
+        if max_db_bytes > 0 {
+            let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+            let ps = (page_size.max(512)) as u64;
+            let max_pages = (max_db_bytes / ps).max(64);
+            conn.pragma_update(None, "max_page_count", max_pages)?;
+        }
 
         // Idempotent migrations for databases created before newer timestamp columns existed.
         let mut has_created_at = false;
@@ -131,9 +157,36 @@ impl Db {
             )?;
         }
 
+        let existing_secret: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT value FROM server_meta WHERE key = 'session_secret'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let session_secret = match existing_secret.and_then(|v| <[u8; 32]>::try_from(v).ok()) {
+            Some(secret) => secret,
+            None => {
+                let mut secret = [0u8; 32];
+                getrandom::fill(&mut secret).map_err(|e| {
+                    std::io::Error::other(format!("getrandom failed: {e}"))
+                })?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO server_meta (key, value) VALUES ('session_secret', ?1)",
+                    params![secret.as_slice()],
+                )?;
+                secret
+            }
+        };
+
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            session_secret,
         })
+    }
+
+    pub fn session_secret(&self) -> &[u8; 32] {
+        &self.session_secret
     }
 
     pub async fn load_pad(&self, id: String) -> Result<Option<PadRecord>, DbError> {

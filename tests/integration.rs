@@ -1,14 +1,20 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::http::{HeaderMap, HeaderValue};
 use coopad::db::{backup_database, Db, SaveOutcome};
 use coopad::{
-    build_router, is_valid_pad_id, AppState, MSG_ACK, MSG_CONFLICT, MSG_ERROR, MSG_PEERS,
-    MSG_STATE,
+    build_router, extract_client_ip, is_valid_pad_id, AppState, MSG_ACK, MSG_CONFLICT, MSG_ERROR,
+    MSG_PEERS, MSG_STATE,
 };
 use futures_util::{SinkExt, StreamExt};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
+
+const BROWSER_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 fn make_save_frame(expected_version: u64, payload: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(9 + payload.len());
@@ -44,6 +50,76 @@ async fn spawn_server(max_pad_bytes: usize, max_conns_per_ip: usize) -> (SocketA
     });
 
     (addr, state, db_path)
+}
+
+async fn raw_http(addr: SocketAddr, req: &str) -> String {
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).await.unwrap();
+    resp
+}
+
+fn split_http_response(resp: &str) -> (&str, &str) {
+    resp.split_once("\r\n\r\n").expect("valid http response")
+}
+
+fn parse_nav_cookie(headers: &str) -> String {
+    for line in headers.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("set-cookie:") {
+            let val = line.split_once(':').unwrap().1.trim();
+            return val.split(';').next().unwrap().trim().to_string();
+        }
+    }
+    panic!("missing Set-Cookie header in:\n{headers}");
+}
+
+async fn browser_connect(
+    addr: SocketAddr,
+    pad_id: &str,
+) -> Result<
+    (
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    tokio_tungstenite::tungstenite::Error,
+> {
+    let nav_req = format!(
+        "GET /{pad_id} HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html,application/xhtml+xml\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
+    );
+    let nav_resp = raw_http(addr, &nav_req).await;
+    let (nav_headers, _) = split_http_response(&nav_resp);
+    assert!(
+        nav_headers.starts_with("HTTP/1.1 200"),
+        "unexpected nav response: {nav_headers}"
+    );
+    let cookie = parse_nav_cookie(nav_headers);
+
+    let sess_req = format!(
+        "POST /session/{pad_id} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nUser-Agent: {BROWSER_UA}\r\nCookie: {cookie}\r\nX-Coopad-Client: 1\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let sess_resp = raw_http(addr, &sess_req).await;
+    let (sess_headers, sess_body) = split_http_response(&sess_resp);
+    assert!(
+        sess_headers.starts_with("HTTP/1.1 200"),
+        "unexpected session response: {sess_headers}"
+    );
+    let ticket = sess_body.trim();
+
+    let ws_url = format!("ws://{addr}/ws/{pad_id}?t={ticket}");
+    let mut req = ws_url.into_client_request().unwrap();
+    req.headers_mut()
+        .insert("User-Agent", BROWSER_UA.parse().unwrap());
+    req.headers_mut()
+        .insert("Origin", format!("http://{addr}").parse().unwrap());
+    req.headers_mut().insert("Cookie", cookie.parse().unwrap());
+    req.headers_mut()
+        .insert("Sec-Fetch-Site", "same-origin".parse().unwrap());
+    req.headers_mut()
+        .insert("Sec-Fetch-Mode", "websocket".parse().unwrap());
+
+    tokio_tungstenite::connect_async(req).await
 }
 
 async fn recv_bin<S>(ws: &mut S) -> Vec<u8>
@@ -219,10 +295,9 @@ async fn sqlite_persistence_and_online_backup() {
 async fn websocket_realtime_relay_persistence_and_room_eviction() {
     let (addr, state, db_path) = spawn_server(1024, 10).await;
     let pad_id = "RelayTestPad1234567890";
-    let url = format!("ws://{addr}/ws/{pad_id}");
 
     // Client A connects to brand-new pad.
-    let (mut ws_a, _) = tokio_tungstenite::connect_async(&url).await.expect("connect A");
+    let (mut ws_a, _) = browser_connect(addr, pad_id).await.expect("connect A");
     let init_a = recv_bin(&mut ws_a).await;
     assert_eq!(init_a[0], MSG_STATE);
     assert_eq!(u64::from_be_bytes(init_a[1..9].try_into().unwrap()), 0);
@@ -230,7 +305,7 @@ async fn websocket_realtime_relay_persistence_and_room_eviction() {
     assert!(init_a[29..].is_empty());
 
     // Client B connects to same pad.
-    let (mut ws_b, _) = tokio_tungstenite::connect_async(&url).await.expect("connect B");
+    let (mut ws_b, _) = browser_connect(addr, pad_id).await.expect("connect B");
     let peers_a = recv_bin(&mut ws_a).await;
     assert_eq!(peers_a[0], MSG_PEERS);
     assert_eq!(u32::from_be_bytes(peers_a[1..5].try_into().unwrap()), 2);
@@ -266,7 +341,7 @@ async fn websocket_realtime_relay_persistence_and_room_eviction() {
     assert_eq!(err_a[0], MSG_ERROR);
 
     // Client C connects and immediately receives persisted version=1 ciphertext.
-    let (mut ws_c, _) = tokio_tungstenite::connect_async(&url).await.expect("connect C");
+    let (mut ws_c, _) = browser_connect(addr, pad_id).await.expect("connect C");
     let init_c = recv_bin(&mut ws_c).await;
     assert_eq!(init_c[0], MSG_STATE);
     assert_eq!(u64::from_be_bytes(init_c[1..9].try_into().unwrap()), 1);
@@ -294,12 +369,12 @@ async fn websocket_realtime_relay_persistence_and_room_eviction() {
 #[tokio::test]
 async fn enforces_per_ip_connection_limit() {
     let (addr, _state, db_path) = spawn_server(1024, 2).await;
-    let url = format!("ws://{addr}/ws/LimitTestPad12345678");
+    let pad_id = "LimitTestPad12345678";
 
-    let (mut ws1, _) = tokio_tungstenite::connect_async(&url).await.expect("ws1");
-    let (mut ws2, _) = tokio_tungstenite::connect_async(&url).await.expect("ws2");
+    let (mut ws1, _) = browser_connect(addr, pad_id).await.expect("ws1");
+    let (mut ws2, _) = browser_connect(addr, pad_id).await.expect("ws2");
 
-    let third = tokio_tungstenite::connect_async(&url).await;
+    let third = browser_connect(addr, pad_id).await;
     assert!(third.is_err(), "3rd connection from same IP should be rejected");
 
     let _ = ws1.close(None).await;
@@ -313,11 +388,10 @@ async fn enforces_per_ip_connection_limit() {
 async fn special_characters_and_binary_edge_payloads_roundtrip() {
     let (addr, _state, db_path) = spawn_server(256 * 1024, 10).await;
     let pad_id = "SpecialCharsPad00001";
-    let url = format!("ws://{addr}/ws/{pad_id}");
 
-    let (mut ws_a, _) = tokio_tungstenite::connect_async(&url).await.expect("connect A");
+    let (mut ws_a, _) = browser_connect(addr, pad_id).await.expect("connect A");
     let _ = recv_bin(&mut ws_a).await; // INIT
-    let (mut ws_b, _) = tokio_tungstenite::connect_async(&url).await.expect("connect B");
+    let (mut ws_b, _) = browser_connect(addr, pad_id).await.expect("connect B");
     let _ = recv_bin(&mut ws_a).await; // PEERS(2)
     let _ = recv_bin(&mut ws_b).await; // INIT
 
@@ -341,7 +415,7 @@ async fn special_characters_and_binary_edge_payloads_roundtrip() {
     assert_eq!(&upd[29..], payload.as_slice());
 
     // Reconnect a fresh client to verify SQLite stored the exact bytes.
-    let (mut ws_c, _) = tokio_tungstenite::connect_async(&url).await.expect("connect C");
+    let (mut ws_c, _) = browser_connect(addr, pad_id).await.expect("connect C");
     let init_c = recv_bin(&mut ws_c).await;
     assert_eq!(init_c[0], MSG_STATE);
     assert_eq!(&init_c[29..], payload.as_slice());
@@ -359,11 +433,10 @@ async fn large_add_remove_and_error_handling() {
     let max_bytes = 256 * 1024;
     let (addr, _state, db_path) = spawn_server(max_bytes, 10).await;
     let pad_id = "LargePayloadPad00001";
-    let url = format!("ws://{addr}/ws/{pad_id}");
 
-    let (mut ws_a, _) = tokio_tungstenite::connect_async(&url).await.expect("connect A");
+    let (mut ws_a, _) = browser_connect(addr, pad_id).await.expect("connect A");
     let _ = recv_bin(&mut ws_a).await; // INIT
-    let (mut ws_b, _) = tokio_tungstenite::connect_async(&url).await.expect("connect B");
+    let (mut ws_b, _) = browser_connect(addr, pad_id).await.expect("connect B");
     let _ = recv_bin(&mut ws_a).await; // PEERS(2)
     let _ = recv_bin(&mut ws_b).await; // INIT
 
@@ -436,12 +509,11 @@ async fn ten_concurrent_users_updating_simultaneously() {
 
     let (addr, state, db_path) = spawn_server(256 * 1024, 25).await;
     let pad_id = "TenUsersStressPad001";
-    let url = format!("ws://{addr}/ws/{pad_id}");
 
     // Connect all 10 users first so they are all active in the room simultaneously.
     let mut clients = Vec::with_capacity(NUM_USERS);
     for _ in 0..NUM_USERS {
-        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.expect("connect");
+        let (mut ws, _) = browser_connect(addr, pad_id).await.expect("connect");
         // Consume initial INIT frame.
         let init = recv_bin(&mut ws).await;
         assert_eq!(init[0], MSG_STATE);
@@ -526,7 +598,7 @@ async fn ten_concurrent_users_updating_simultaneously() {
     assert_eq!(state.hub.active_room_count(), 0);
 
     // 11th client joins and must immediately see version == 50 persisted in SQLite.
-    let (mut ws_check, _) = tokio_tungstenite::connect_async(&url).await.expect("connect check");
+    let (mut ws_check, _) = browser_connect(addr, pad_id).await.expect("connect check");
     let init_check = recv_bin(&mut ws_check).await;
     assert_eq!(init_check[0], MSG_STATE);
     assert_eq!(u64::from_be_bytes(init_check[1..9].try_into().unwrap()), TOTAL_UPDATES);
@@ -542,11 +614,10 @@ async fn ten_concurrent_users_updating_simultaneously() {
 async fn optimistic_locking_rejects_stale_overwrite() {
     let (addr, _state, db_path) = spawn_server(256 * 1024, 10).await;
     let pad_id = "OptLockConflict00001";
-    let url = format!("ws://{addr}/ws/{pad_id}");
 
-    let (mut ws_a, _) = tokio_tungstenite::connect_async(&url).await.expect("connect A");
+    let (mut ws_a, _) = browser_connect(addr, pad_id).await.expect("connect A");
     let _ = recv_bin(&mut ws_a).await; // INIT(0)
-    let (mut ws_b, _) = tokio_tungstenite::connect_async(&url).await.expect("connect B");
+    let (mut ws_b, _) = browser_connect(addr, pad_id).await.expect("connect B");
     let _ = recv_bin(&mut ws_a).await; // PEERS(2)
     let _ = recv_bin(&mut ws_b).await; // INIT(0)
 
@@ -601,22 +672,18 @@ async fn optimistic_locking_rejects_stale_overwrite() {
 }
 
 #[tokio::test]
-async fn open_graph_meta_tags_include_pad_id_without_og_url() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpStream;
-
-    async fn http_get(addr: SocketAddr, path: &str) -> String {
-        let mut stream = TcpStream::connect(addr).await.expect("connect");
-        let req = format!("GET {path} HTTP/1.1\r\nHost: coopad.net\r\nConnection: close\r\n\r\n");
-        stream.write_all(req.as_bytes()).await.unwrap();
-        let mut resp = String::new();
-        stream.read_to_string(&mut resp).await.unwrap();
-        resp
+async fn open_graph_meta_tags_omit_title_on_pad_urls_and_exclude_og_url() {
+    async fn browser_get(addr: SocketAddr, path: &str) -> String {
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: coopad.net\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html,application/xhtml+xml\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
+        );
+        raw_http(addr, &req).await
     }
 
     let (addr, _state, db_path) = spawn_server(256 * 1024, 10).await;
 
-    let root = http_get(addr, "/").await;
+    let root = browser_get(addr, "/").await;
+    assert!(root.starts_with("HTTP/1.1 200"));
     assert!(root.contains(r#"<meta property="og:site_name" content="coopad">"#));
     assert!(root.contains(r#"<meta property="og:title" content="coopad">"#));
     assert!(root.contains(r#"<meta property="og:description" content="Secure co-op pad for writing and drawing.">"#));
@@ -625,13 +692,264 @@ async fn open_graph_meta_tags_include_pad_id_without_og_url() {
     assert!(!root.contains(r#"property="og:image""#));
 
     let pad_id = "AbCdEf1234567890_xYz";
-    let pad = http_get(addr, &format!("/{pad_id}")).await;
+    let pad = browser_get(addr, &format!("/{pad_id}")).await;
+    assert!(pad.starts_with("HTTP/1.1 200"));
     assert!(pad.contains(r#"<meta property="og:description" content="Secure co-op pad for writing and drawing.">"#));
     assert!(!pad.contains(r#"property="og:site_name""#));
     assert!(!pad.contains(r#"property="og:title""#));
     assert!(!pad.contains("<title>"));
     assert!(!pad.contains(r#"property="og:url""#));
     assert!(!pad.contains(r#"property="og:image""#));
+
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+}
+
+#[tokio::test]
+async fn blocks_crawlers_bots_cli_clients_and_headless_browsers() {
+    let (addr, _state, db_path) = spawn_server(256 * 1024, 10).await;
+
+    // /robots.txt remains open so crawlers read Disallow: /
+    let robots = raw_http(
+        addr,
+        "GET /robots.txt HTTP/1.1\r\nHost: coopad.net\r\nUser-Agent: Googlebot/2.1 (+http://www.google.com/bot.html)\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(robots.starts_with("HTTP/1.1 200"));
+    assert!(robots.contains("Disallow: /"));
+
+    let blocked_uas = [
+        "curl/8.5.0",
+        "Wget/1.21.4",
+        "python-requests/2.31.0",
+        "Go-http-client/2.0",
+        "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+        "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)",
+        "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)",
+        "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)",
+        "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",
+        "WhatsApp/2.24.6.77 A",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36",
+        "Mozilla/5.0 (X11; Linux x86_64) Playwright/1.48 AppleWebKit/537.36",
+    ];
+
+    for ua in blocked_uas {
+        let resp = raw_http(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: coopad.net\r\nUser-Agent: {ua}\r\nAccept: text/html\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            resp.starts_with("HTTP/1.1 403"),
+            "expected 403 for UA '{ua}', got: {}",
+            resp.lines().next().unwrap_or("")
+        );
+
+        let asset_resp = raw_http(
+            addr,
+            &format!("GET /app.js HTTP/1.1\r\nHost: coopad.net\r\nUser-Agent: {ua}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(asset_resp.starts_with("HTTP/1.1 403"));
+    }
+
+    // Spoofed browser UA without Accept: text/html (e.g. curl -A) is blocked.
+    let no_html_accept = raw_http(
+        addr,
+        &format!(
+            "GET / HTTP/1.1\r\nHost: coopad.net\r\nUser-Agent: {BROWSER_UA}\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(no_html_accept.starts_with("HTTP/1.1 403"));
+
+    // Programmatic fetch() or iframe navigation to document endpoint is blocked.
+    let fetch_nav = raw_http(
+        addr,
+        &format!(
+            "GET /AbCdEf1234567890_xYz HTTP/1.1\r\nHost: coopad.net\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html\r\nSec-Fetch-Mode: cors\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(fetch_nav.starts_with("HTTP/1.1 403"));
+
+    let iframe_nav = raw_http(
+        addr,
+        &format!(
+            "GET /AbCdEf1234567890_xYz HTTP/1.1\r\nHost: coopad.net\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: iframe\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(iframe_nav.starts_with("HTTP/1.1 403"));
+
+    // Real desktop and mobile human browsers succeed.
+    let real_browsers = [
+        BROWSER_UA,
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+        "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    ];
+    for ua in real_browsers {
+        let ok_resp = raw_http(
+            addr,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: coopad.net\r\nUser-Agent: {ua}\r\nAccept: text/html,application/xhtml+xml\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            ok_resp.starts_with("HTTP/1.1 200"),
+            "real browser UA should succeed: {ua}"
+        );
+    }
+
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+}
+
+#[tokio::test]
+async fn blocks_browserless_websocket_and_cross_origin_hijacking() {
+    let (addr, _state, db_path) = spawn_server(1024, 10).await;
+    let pad_id = "BrowserlessBlock0001";
+
+    // 1. Direct WebSocket dial without browser session ticket fails.
+    let direct_url = format!("ws://{addr}/ws/{pad_id}");
+    assert!(tokio_tungstenite::connect_async(&direct_url).await.is_err());
+
+    // 2. Spoofed UA + Origin without prior HTML navigation cookie fails POST /session.
+    let no_cookie_sess = raw_http(
+        addr,
+        &format!(
+            "POST /session/{pad_id} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nUser-Agent: {BROWSER_UA}\r\nX-Coopad-Client: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(no_cookie_sess.starts_with("HTTP/1.1 403"));
+
+    // Obtain a legitimate navigation cookie + ticket for pad_id.
+    let nav_resp = raw_http(
+        addr,
+        &format!(
+            "GET /{pad_id} HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    let cookie = parse_nav_cookie(split_http_response(&nav_resp).0);
+
+    // 3. POST /session without X-Coopad-Client header or with cross-site Origin fails.
+    let missing_hdr = raw_http(
+        addr,
+        &format!(
+            "POST /session/{pad_id} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nUser-Agent: {BROWSER_UA}\r\nCookie: {cookie}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(missing_hdr.starts_with("HTTP/1.1 403"));
+
+    let evil_origin_sess = raw_http(
+        addr,
+        &format!(
+            "POST /session/{pad_id} HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://evil.example\r\nUser-Agent: {BROWSER_UA}\r\nCookie: {cookie}\r\nX-Coopad-Client: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(evil_origin_sess.starts_with("HTTP/1.1 403"));
+
+    let sess_resp = raw_http(
+        addr,
+        &format!(
+            "POST /session/{pad_id} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nUser-Agent: {BROWSER_UA}\r\nCookie: {cookie}\r\nX-Coopad-Client: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    let ticket = split_http_response(&sess_resp).1.trim().to_string();
+
+    // 4. WebSocket upgrade with cross-site Origin fails even with valid cookie + ticket.
+    let mut evil_ws = format!("ws://{addr}/ws/{pad_id}?t={ticket}")
+        .into_client_request()
+        .unwrap();
+    evil_ws
+        .headers_mut()
+        .insert("User-Agent", BROWSER_UA.parse().unwrap());
+    evil_ws
+        .headers_mut()
+        .insert("Origin", "https://evil.example".parse().unwrap());
+    evil_ws
+        .headers_mut()
+        .insert("Cookie", cookie.parse().unwrap());
+    assert!(tokio_tungstenite::connect_async(evil_ws).await.is_err());
+
+    // 5. Ticket minted for pad_id cannot be replayed against a different pad.
+    let mut wrong_pad_ws = format!("ws://{addr}/ws/DifferentPadId000002?t={ticket}")
+        .into_client_request()
+        .unwrap();
+    wrong_pad_ws
+        .headers_mut()
+        .insert("User-Agent", BROWSER_UA.parse().unwrap());
+    wrong_pad_ws
+        .headers_mut()
+        .insert("Origin", format!("http://{addr}").parse().unwrap());
+    wrong_pad_ws
+        .headers_mut()
+        .insert("Cookie", cookie.parse().unwrap());
+    assert!(tokio_tungstenite::connect_async(wrong_pad_ws).await.is_err());
+
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+}
+
+#[tokio::test]
+async fn enforces_new_pad_creation_rate_limit_and_proxy_ip_extraction() {
+    // 1. Verify X-Forwarded-For spoofing protection & raw-byte rightmost parsing.
+    let direct_peer: SocketAddr = "198.51.100.7:54321".parse().unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+    assert_eq!(
+        extract_client_ip(&headers, direct_peer, false),
+        "198.51.100.7".parse::<IpAddr>().unwrap(),
+        "must ignore X-Forwarded-For when trust_proxy is false"
+    );
+
+    let mut non_utf8 = vec![0xFF, 0xFE, b',', b' '];
+    non_utf8.extend_from_slice(b"203.0.113.42");
+    headers.insert(
+        "x-forwarded-for",
+        HeaderValue::from_bytes(&non_utf8).unwrap(),
+    );
+    assert_eq!(
+        extract_client_ip(&headers, direct_peer, true),
+        "203.0.113.42".parse::<IpAddr>().unwrap(),
+        "must extract rightmost proxy IP even when client injects non-UTF-8 prefix"
+    );
+
+    // 2. Verify per-IP new-pad creation burst cap prevents rapid pad flooding.
+    let (addr, _state, db_path) = spawn_server(1024, 30).await;
+    let payload = vec![0x55u8; 48];
+    let mut hit_create_limit = false;
+
+    for idx in 0..20 {
+        let pad_id = format!("FloodCreatePad{idx:06}");
+        let (mut ws, _) = browser_connect(addr, &pad_id).await.expect("connect");
+        let _ = recv_bin(&mut ws).await; // INIT
+        ws.send(Message::Binary(make_save_frame(0, &payload).into()))
+            .await
+            .unwrap();
+        let reply = recv_bin(&mut ws).await;
+        let _ = ws.close(None).await;
+        if reply[0] == MSG_ERROR {
+            let msg = std::str::from_utf8(&reply[1..]).unwrap();
+            assert!(msg.contains("new pad rate limit"), "unexpected error: {msg}");
+            hit_create_limit = true;
+            break;
+        }
+    }
+    assert!(hit_create_limit, "rapid new-pad creation from one IP must be throttled");
 
     let _ = std::fs::remove_file(&db_path);
     let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));

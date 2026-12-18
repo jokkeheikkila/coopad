@@ -2,7 +2,7 @@ use std::env;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use coopad::db::{backup_database, Db};
+use coopad::db::{backup_database, Db, DEFAULT_MAX_DB_BYTES};
 use coopad::{build_router, AppState, DEFAULT_MAX_CONNS_PER_IP, DEFAULT_MAX_PAD_BYTES};
 
 #[tokio::main]
@@ -39,13 +39,20 @@ async fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_MAX_CONNS_PER_IP);
+    let max_db_bytes: u64 = env::var("MAX_DB_BYTES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_MAX_DB_BYTES);
+    let trust_proxy: bool = env::var("TRUST_PROXY")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
 
-    let db = Db::open(&db_path).unwrap_or_else(|err| {
+    let db = Db::open_with_max_bytes(&db_path, max_db_bytes).unwrap_or_else(|err| {
         eprintln!("Failed to open database at {}: {err}", db_path.display());
         std::process::exit(1);
     });
 
-    let state = AppState::new(db, max_pad_bytes, max_conns_per_ip);
+    let state = AppState::new(db, max_pad_bytes, max_conns_per_ip).with_trust_proxy(trust_proxy);
     let app = build_router(state);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));

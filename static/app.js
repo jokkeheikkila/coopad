@@ -254,9 +254,19 @@
   }
 
   function diffBounds(a, b) {
+    const isHigh = (c) => c >= 0xd800 && c <= 0xdbff;
+    const isLow = (c) => c >= 0xdc00 && c <= 0xdfff;
     const minLen = Math.min(a.length, b.length);
     let prefix = 0;
     while (prefix < minLen && a.charCodeAt(prefix) === b.charCodeAt(prefix)) prefix++;
+    if (
+      prefix > 0 &&
+      isHigh(a.charCodeAt(prefix - 1)) &&
+      ((prefix < a.length && isLow(a.charCodeAt(prefix))) ||
+        (prefix < b.length && isLow(b.charCodeAt(prefix))))
+    ) {
+      prefix--;
+    }
     let suffix = 0;
     const maxSuf = minLen - prefix;
     while (
@@ -264,6 +274,14 @@
       a.charCodeAt(a.length - 1 - suffix) === b.charCodeAt(b.length - 1 - suffix)
     ) {
       suffix++;
+    }
+    if (
+      suffix > 0 &&
+      isLow(a.charCodeAt(a.length - suffix)) &&
+      ((a.length - suffix > 0 && isHigh(a.charCodeAt(a.length - suffix - 1))) ||
+        (b.length - suffix > 0 && isHigh(b.charCodeAt(b.length - suffix - 1))))
+    ) {
+      suffix--;
     }
     return [prefix, suffix];
   }
@@ -767,17 +785,75 @@
     }
   }
 
-  function connect() {
+  let connectSeq = 0;
+
+  function scheduleReconnect() {
+    if (locked || reconnectTimer) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connect();
+    }, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 1.7, 10000);
+  }
+
+  async function connect() {
     if (locked) return;
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
-    const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(proto + "//" + location.host + "/ws/" + padId);
-    ws.binaryType = "arraybuffer";
+    const seq = ++connectSeq;
+    if (ws) {
+      try {
+        ws.onclose = null;
+        ws.close();
+      } catch (_) {}
+      ws = null;
+    }
 
-    ws.onopen = () => {
+    let ticket = "";
+    try {
+      const resp = await fetch("/session/" + padId, {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "X-Coopad-Client": "1" },
+      });
+      if (seq !== connectSeq || locked) return;
+      if (resp.status === 403) {
+        connected = false;
+        hasDisconnected = true;
+        refreshStatus();
+        showBanner("Browser session expired — reload the page to reconnect.");
+        return;
+      }
+      if (!resp.ok) {
+        connected = false;
+        hasDisconnected = true;
+        refreshStatus();
+        scheduleReconnect();
+        return;
+      }
+      ticket = (await resp.text()).trim();
+      if (!ticket || seq !== connectSeq || locked) return;
+    } catch (_) {
+      if (seq !== connectSeq || locked) return;
+      connected = false;
+      hasDisconnected = true;
+      refreshStatus();
+      scheduleReconnect();
+      return;
+    }
+
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const sock = new WebSocket(
+      proto + "//" + location.host + "/ws/" + padId + "?t=" + encodeURIComponent(ticket)
+    );
+    sock.binaryType = "arraybuffer";
+    ws = sock;
+
+    sock.onopen = () => {
+      if (ws !== sock) return;
       connected = true;
       hasDisconnected = false;
       initialized = false;
@@ -785,8 +861,8 @@
       refreshStatus();
     };
 
-    ws.onmessage = async (ev) => {
-      if (!(ev.data instanceof ArrayBuffer)) return;
+    sock.onmessage = async (ev) => {
+      if (ws !== sock || !(ev.data instanceof ArrayBuffer)) return;
       const buf = new Uint8Array(ev.data);
       if (buf.length < 1) return;
       const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -846,7 +922,9 @@
       }
     };
 
-    ws.onclose = () => {
+    sock.onclose = () => {
+      if (ws !== sock) return;
+      ws = null;
       connected = false;
       hasDisconnected = true;
       initialized = false;
@@ -858,12 +936,9 @@
         dirty = true;
       }
       refreshStatus();
-      if (!locked) {
-        reconnectTimer = setTimeout(connect, reconnectDelay);
-        reconnectDelay = Math.min(reconnectDelay * 1.7, 10000);
-      }
+      scheduleReconnect();
     };
-    ws.onerror = () => {};
+    sock.onerror = () => {};
   }
 
   function replaceRange(start, end, text, newSelStart, newSelEnd) {
@@ -1501,6 +1576,13 @@
   aboutDialog.addEventListener("click", (e) => { if (e.target === aboutDialog) aboutDialog.close(); });
 
   async function init() {
+    if (navigator.webdriver) {
+      locked = true;
+      editor.disabled = true;
+      showBanner("Automated browsers are not supported.");
+      refreshStatus();
+      return;
+    }
     if (!window.crypto || !window.crypto.subtle) {
       locked = true;
       editor.disabled = true;
@@ -1546,7 +1628,19 @@
 
     padId = pathId;
     padIdBytes = enc.encode(padId);
-    connect();
+    if (document.visibilityState === "prerender") {
+      document.addEventListener(
+        "visibilitychange",
+        function onVis() {
+          if (document.visibilityState !== "prerender") {
+            document.removeEventListener("visibilitychange", onVis);
+            connect();
+          }
+        }
+      );
+    } else {
+      connect();
+    }
   }
 
   applyWrap(activeWrap());

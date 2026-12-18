@@ -21,6 +21,7 @@ Open the page to start a fresh note, then share the URL to write and sketch toge
 | `Alt+S` | Copy private share link |
 | `Alt+N` | Open a new blank pad |
 | `Alt+D` | Toggle drawing tools |
+| `Ctrl+Z` | Undo last drawing action |
 | `Shift`+Drag | Move a drawn line |
 | `Shift+Alt+Arrows` / `Alt`+Drag | Column selection |
 | `Ctrl+Shift+↑` / `↓` | Move current or selected line(s) |
