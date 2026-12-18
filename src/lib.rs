@@ -41,6 +41,7 @@ const APP_JS: &str = include_str!("../static/app.js");
 const FAVICON_SVG: &str = include_str!("../static/favicon.svg");
 const MANIFEST_JSON: &str = include_str!("../static/manifest.webmanifest");
 const ROBOTS_TXT: &str = "\
+User-agent: SkypeUriPreview\nAllow: /\n\n\
 User-agent: *\nDisallow: /\n\n\
 User-agent: GPTBot\nDisallow: /\n\n\
 User-agent: ChatGPT-User\nDisallow: /\n\n\
