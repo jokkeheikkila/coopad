@@ -20,6 +20,9 @@
   const HIGHLIGHT_HOLD_MS = 7000;
   const HIGHLIGHT_FADE_MS = 2000;
   const HIGHLIGHT_TICK_MS = 100;
+  const MIN_PASSPHRASE_LEN = 20;
+  const LOCK_KDF = "pbkdf2-sha256";
+  const LOCK_ITER = 600000;
 
   const stage = document.getElementById("stage");
   const docSizer = document.getElementById("doc-sizer");
@@ -41,6 +44,28 @@
   const peersWrap = document.getElementById("peers-wrap");
   const banner = document.getElementById("banner");
   const wrapBtn = document.getElementById("wrap-btn");
+  const lockBtn = document.getElementById("lock-btn");
+  const lockDialog = document.getElementById("lock-dialog");
+  const lockTitle = document.getElementById("lock-title");
+  const lockClose = document.getElementById("lock-close");
+  const lockDesc = document.getElementById("lock-desc");
+  const lockForm = document.getElementById("lock-form");
+  const lockPassWrap = document.getElementById("lock-pass-wrap");
+  const lockPassInput = document.getElementById("lock-pass");
+  const lockEyeBtn = document.getElementById("lock-eye");
+  const lockCountEl = document.getElementById("lock-count");
+  const lockConfirmWrap = document.getElementById("lock-confirm-wrap");
+  const lockConfirmInput = document.getElementById("lock-confirm");
+  const lockErrEl = document.getElementById("lock-err");
+  const lockActionsSet = document.getElementById("lock-actions-set");
+  const lockCancelBtn = document.getElementById("lock-cancel-btn");
+  const lockSubmitBtn = document.getElementById("lock-submit-btn");
+  const lockActionsUnlock = document.getElementById("lock-actions-unlock");
+  const lockNewBtn = document.getElementById("lock-new-btn");
+  const lockUnlockBtn = document.getElementById("lock-unlock-btn");
+  const lockActionsManage = document.getElementById("lock-actions-manage");
+  const lockRemoveBtn = document.getElementById("lock-remove-btn");
+  const lockNowBtn = document.getElementById("lock-now-btn");
   const drawBtn = document.getElementById("draw-btn");
   const themeBtn = document.getElementById("theme-btn");
   const themeColorMeta = document.getElementById("theme-color");
@@ -59,7 +84,16 @@
 
   let padId = "";
   let padIdBytes = null;
+  let padIdLockBytes = null;
   let cryptoKey = null;
+  let lockState = null;
+  let awaitingPassphrase = false;
+  let pendingLockedFrame = null;
+  let lastLockedEnv = null;
+  let lastSyncedLockSalt = "";
+  let inFlightLockSalt = null;
+  let lockDialogMode = "set";
+  let lockBusy = false;
 
   let ws = null;
   let connected = false;
@@ -186,13 +220,38 @@
     }
   }
   function refreshStatus() {
-    if (locked) {
+    if (locked || awaitingPassphrase) {
       setStatus("Locked");
     } else if (!connected && (hasDisconnected || navigator.onLine === false)) {
       setStatus("Offline");
     } else {
       setStatus("");
     }
+  }
+
+  function isEditorBlocked() {
+    return locked || awaitingPassphrase;
+  }
+
+  function currentLockSalt() {
+    return lockState ? lockState.saltB64 : "";
+  }
+
+  const UNLOCK_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>';
+  const LOCK_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+
+  function updateLockBtn() {
+    const isProtected = Boolean(lockState || awaitingPassphrase);
+    lockBtn.innerHTML = isProtected ? LOCK_ICON : UNLOCK_ICON;
+    lockBtn.classList.toggle("active", isProtected);
+    lockBtn.setAttribute("aria-pressed", String(isProtected));
+    const label = awaitingPassphrase
+      ? "Pad is locked — enter passphrase"
+      : lockState
+      ? "Pad is locked with passphrase"
+      : "Lock pad with passphrase";
+    lockBtn.title = label;
+    lockBtn.setAttribute("aria-label", label);
   }
 
   function toB64Url(bytes) {
@@ -214,13 +273,51 @@
     return toB64Url(buf);
   }
 
-  async function encryptPayload(text, dr) {
+  async function derivePassphraseKey(passphrase, saltBytes, iter) {
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(passphrase),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+    return crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: saltBytes, iterations: iter, hash: "SHA-256" },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+
+  async function encryptPayload(text, dr, activeLock = lockState) {
     const iv = new Uint8Array(12);
     crypto.getRandomValues(iv);
     const clean = dr ? sanitizeDrawing(dr) : { strokes: [] };
-    const env = clean.strokes.length
+    const inner = clean.strokes.length
       ? { v: 2, t: "text", b: text, d: clean }
       : { v: 1, t: "text", b: text };
+    let env = inner;
+    if (activeLock && activeLock.key && activeLock.saltB64) {
+      const innerIv = new Uint8Array(12);
+      crypto.getRandomValues(innerIv);
+      const innerCt = new Uint8Array(
+        await crypto.subtle.encrypt(
+          { name: "AES-GCM", iv: innerIv, additionalData: padIdLockBytes },
+          activeLock.key,
+          enc.encode(JSON.stringify(inner))
+        )
+      );
+      env = {
+        v: 3,
+        kdf: LOCK_KDF,
+        iter: activeLock.iter,
+        salt: activeLock.saltB64,
+        iv: toB64Url(innerIv),
+        ct: toB64Url(innerCt),
+      };
+      lastLockedEnv = env;
+    }
     const payload = enc.encode(JSON.stringify(env));
     const ct = new Uint8Array(
       await crypto.subtle.encrypt(
@@ -235,7 +332,26 @@
     return out;
   }
 
-  async function decryptPayload(bytes) {
+  async function decryptLockedEnvelope(env, key) {
+    const innerIv = fromB64Url(env.iv);
+    const innerCt = fromB64Url(env.ct);
+    if (innerIv.length !== 12 || innerCt.length < 16) {
+      throw new Error("invalid locked envelope");
+    }
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: innerIv, additionalData: padIdLockBytes },
+      key,
+      innerCt
+    );
+    const inner = JSON.parse(dec.decode(plain));
+    if (inner && inner.t === "text" && typeof inner.b === "string") {
+      if (inner.v === 1) return { text: inner.b, drawing: { strokes: [] } };
+      if (inner.v === 2) return { text: inner.b, drawing: sanitizeDrawing(inner.d) };
+    }
+    throw new Error("unsupported inner payload format");
+  }
+
+  async function decryptPayload(bytes, activeLock = lockState) {
     if (bytes.length === 0) return { text: "", drawing: { strokes: [] } };
     if (bytes.length < 28) throw new Error("ciphertext truncated");
     const iv = bytes.subarray(0, 12);
@@ -246,6 +362,27 @@
       ct
     );
     const parsed = JSON.parse(dec.decode(plain));
+    if (
+      parsed &&
+      parsed.v === 3 &&
+      parsed.kdf === LOCK_KDF &&
+      typeof parsed.salt === "string" &&
+      typeof parsed.iv === "string" &&
+      typeof parsed.ct === "string" &&
+      Number.isInteger(parsed.iter) &&
+      parsed.iter >= 100000 &&
+      parsed.iter <= 5000000
+    ) {
+      if (activeLock && activeLock.key && activeLock.saltB64 === parsed.salt && activeLock.iter === parsed.iter) {
+        try {
+          const decInner = await decryptLockedEnvelope(parsed, activeLock.key);
+          return { text: decInner.text, drawing: decInner.drawing, v3Env: parsed };
+        } catch (_) {
+          // Passphrase mismatch; fall through to request passphrase.
+        }
+      }
+      return { lockedEnvelope: parsed };
+    }
     if (parsed && parsed.t === "text" && typeof parsed.b === "string") {
       if (parsed.v === 1) return { text: parsed.b, drawing: { strokes: [] } };
       if (parsed.v === 2) return { text: parsed.b, drawing: sanitizeDrawing(parsed.d) };
@@ -535,11 +672,15 @@
   }
 
   function hasUnsyncedChanges() {
-    return editor.value !== lastSyncedText || drawingJson !== lastSyncedDrawingJson;
+    return (
+      editor.value !== lastSyncedText ||
+      drawingJson !== lastSyncedDrawingJson ||
+      currentLockSalt() !== lastSyncedLockSalt
+    );
   }
 
   function scheduleSave(immediate) {
-    if (locked) return;
+    if (isEditorBlocked()) return;
     dirty = true;
     refreshStatus();
     if (saveTimer) {
@@ -556,13 +697,20 @@
       clearTimeout(saveTimer);
       saveTimer = null;
     }
-    if (locked || !connected || !initialized || !ws || ws.readyState !== WebSocket.OPEN) {
+    if (isEditorBlocked() || !connected || !initialized || !ws || ws.readyState !== WebSocket.OPEN) {
       refreshStatus();
       return;
     }
     if (inFlight) return;
     const snapshot = editor.value;
-    if (snapshot === lastSyncedText && drawingJson === lastSyncedDrawingJson && !dirty) {
+    const lockSaltSnap = currentLockSalt();
+    const lockSnap = lockState;
+    if (
+      snapshot === lastSyncedText &&
+      drawingJson === lastSyncedDrawingJson &&
+      lockSaltSnap === lastSyncedLockSalt &&
+      !dirty
+    ) {
       refreshStatus();
       return;
     }
@@ -574,16 +722,18 @@
     inFlightText = snapshot;
     inFlightDrawing = drawSnap;
     inFlightDrawingJson = drawSnapJson;
+    inFlightLockSalt = lockSaltSnap;
     dirty = false;
     refreshStatus();
 
     try {
-      const ct = await encryptPayload(snapshot, drawSnap);
+      const ct = await encryptPayload(snapshot, drawSnap, lockSnap);
       if (!ws || ws.readyState !== WebSocket.OPEN) {
         inFlight = false;
         inFlightText = null;
         inFlightDrawing = null;
         inFlightDrawingJson = null;
+        inFlightLockSalt = null;
         dirty = true;
         refreshStatus();
         return;
@@ -598,6 +748,7 @@
       inFlightText = null;
       inFlightDrawing = null;
       inFlightDrawingJson = null;
+      inFlightLockSalt = null;
       dirty = true;
       showBanner("Encryption error: " + err.message);
       refreshStatus();
@@ -621,7 +772,7 @@
     drawToolsEl,
     drawBtn,
     randomId: (prefix) => prefix + "_" + randomB64Url(6),
-    isLocked: () => locked,
+    isLocked: () => isEditorBlocked(),
     getDrawing: () => drawing,
     onMutated: () => {
       refreshDrawingJson();
@@ -699,13 +850,43 @@
   });
 
   window.addEventListener("wheel", (e) => {
-    if ((!e.ctrlKey && !e.metaKey) || aboutDialog.open) return;
+    if ((!e.ctrlKey && !e.metaKey) || aboutDialog.open || lockDialog.open) return;
     e.preventDefault();
     const sRect = stage.getBoundingClientRect();
     const delta = Math.max(-120, Math.min(120, e.deltaY));
     const factor = Math.exp(-delta * 0.0015);
     zoomAt(docScale * factor, e.clientX - sRect.left, e.clientY - sRect.top);
   }, { passive: false });
+
+  function enterPassphraseLockView(version, peers, env) {
+    serverVersion = version;
+    initialized = true;
+    awaitingPassphrase = true;
+    lockState = null;
+    lastLockedEnv = env;
+    pendingLockedFrame = { version, peers, env };
+    dirty = false;
+    inFlight = false;
+    inFlightText = null;
+    inFlightDrawing = null;
+    inFlightDrawingJson = null;
+    inFlightLockSalt = null;
+    editor.value = "";
+    editor.disabled = true;
+    lastEditorText = "";
+    lastSyncedText = "";
+    drawing = { strokes: [] };
+    drawingJson = '{"strokes":[]}';
+    lastSyncedDrawing = { strokes: [] };
+    lastSyncedDrawingJson = '{"strokes":[]}';
+    remoteHighlights = [];
+    renderHighlights();
+    diagramCtrl.render();
+    syncDocSize();
+    updateLockBtn();
+    refreshStatus();
+    openLockDialog("unlock");
+  }
 
   async function handleStateFrame(version, peers, ctBytes) {
     updatePeers(peers);
@@ -718,6 +899,32 @@
       showBanner("Decryption failed: the encryption key in this URL is invalid or corrupted.");
       refreshStatus();
       return;
+    }
+
+    if (remote.lockedEnvelope) {
+      hideBanner();
+      enterPassphraseLockView(version, peers, remote.lockedEnvelope);
+      return;
+    }
+
+    if (remote.v3Env) {
+      lastLockedEnv = remote.v3Env;
+      lastSyncedLockSalt = remote.v3Env.salt;
+    } else if (lockState && !inFlight && !dirty) {
+      lockState = null;
+      lastLockedEnv = null;
+      lastSyncedLockSalt = "";
+      updateLockBtn();
+    } else if (!remote.v3Env) {
+      lastSyncedLockSalt = "";
+    }
+
+    if (awaitingPassphrase) {
+      awaitingPassphrase = false;
+      pendingLockedFrame = null;
+      editor.disabled = false;
+      if (lockDialog.open && lockDialogMode === "unlock") lockDialog.close();
+      updateLockBtn();
     }
 
     const remoteText = remote.text;
@@ -885,6 +1092,7 @@
         inFlightText = null;
         inFlightDrawing = null;
         inFlightDrawingJson = null;
+        inFlightLockSalt = null;
         dirty = true;
         await handleStateFrame(version, peers, buf.subarray(29));
       } else if (kind === MSG_PEERS && buf.length >= 5) {
@@ -899,10 +1107,12 @@
           lastSyncedDrawing = inFlightDrawing;
           lastSyncedDrawingJson = inFlightDrawingJson;
         }
+        if (inFlightLockSalt !== null) lastSyncedLockSalt = inFlightLockSalt;
         inFlight = false;
         inFlightText = null;
         inFlightDrawing = null;
         inFlightDrawingJson = null;
+        inFlightLockSalt = null;
         if (hasUnsyncedChanges()) {
           dirty = true;
           flushSave();
@@ -916,6 +1126,7 @@
         inFlightText = null;
         inFlightDrawing = null;
         inFlightDrawingJson = null;
+        inFlightLockSalt = null;
         dirty = hasUnsyncedChanges();
         showBanner("Server: " + msg);
         refreshStatus();
@@ -933,6 +1144,7 @@
         inFlightText = null;
         inFlightDrawing = null;
         inFlightDrawingJson = null;
+        inFlightLockSalt = null;
         dirty = true;
       }
       refreshStatus();
@@ -1108,7 +1320,7 @@
   });
 
   editor.addEventListener("mousedown", (e) => {
-    if (locked) return;
+    if (isEditorBlocked()) return;
     if (e.altKey && e.button === 0) {
       e.preventDefault();
       editor.focus();
@@ -1132,7 +1344,7 @@
   window.addEventListener("mouseup", () => { colDragging = false; });
 
   editor.addEventListener("paste", (e) => {
-    if (!colSel || locked) return;
+    if (!colSel || isEditorBlocked()) return;
     const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
     e.preventDefault();
     const res = applyColumnEdit(editor.value, colSel, "insert", text);
@@ -1155,7 +1367,7 @@
   });
 
   editor.addEventListener("keydown", (e) => {
-    if (locked) return;
+    if (isEditorBlocked()) return;
     const mod = e.ctrlKey || e.metaKey;
     const val = editor.value;
     const start = editor.selectionStart;
@@ -1529,10 +1741,11 @@
   newBtn.addEventListener("click", openNewPad);
 
   window.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && !aboutDialog.open) {
+    const dialogOpen = aboutDialog.open || lockDialog.open;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !dialogOpen) {
       if (!e.shiftKey && (e.key.toLowerCase() === "s" || e.code === "KeyS")) {
         e.preventDefault();
-        if (!locked) {
+        if (!isEditorBlocked()) {
           setSaveMenuOpen(false);
           if (hasUnsyncedChanges() || dirty) scheduleSave(true);
           saveDocumentAsTxt();
@@ -1555,19 +1768,228 @@
         return;
       }
     }
-    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !dialogOpen) {
       const k = e.key.toLowerCase();
       if (k === "n" || e.code === "KeyN") { e.preventDefault(); openNewPad(); return; }
       if (k === "s" || e.code === "KeyS") { e.preventDefault(); sharePadLink(); return; }
       if (k === "d" || e.code === "KeyD") { e.preventDefault(); diagramCtrl.toggleDrawMode(); return; }
-      if (k === "p" || e.code === "KeyP") { e.preventDefault(); setSaveMenuOpen(false); if (hasUnsyncedChanges() || dirty) scheduleSave(true); saveDocumentAsPng(); return; }
+      if (k === "p" || e.code === "KeyP") {
+        e.preventDefault();
+        if (!isEditorBlocked()) {
+          setSaveMenuOpen(false);
+          if (hasUnsyncedChanges() || dirty) scheduleSave(true);
+          saveDocumentAsPng();
+        }
+        return;
+      }
     }
     if (e.key === "Escape" && saveWrap.classList.contains("open")) {
       setSaveMenuOpen(false);
       return;
     }
-    if (document.activeElement !== editor && !aboutDialog.open) {
+    if (document.activeElement !== editor && !dialogOpen) {
       diagramCtrl.handleKeydown(e);
+    }
+  });
+
+  function setPassVisibility(show) {
+    const type = show ? "text" : "password";
+    lockPassInput.type = type;
+    lockConfirmInput.type = type;
+    lockEyeBtn.textContent = show ? "Hide" : "Show";
+    lockEyeBtn.setAttribute("aria-pressed", String(show));
+    lockEyeBtn.title = show ? "Hide passphrase" : "Show passphrase";
+    lockEyeBtn.setAttribute("aria-label", lockEyeBtn.title);
+  }
+
+  function updateLockFormState() {
+    if (lockDialogMode === "set") {
+      const len = lockPassInput.value.length;
+      const okLen = len >= MIN_PASSPHRASE_LEN;
+      lockCountEl.textContent = okLen
+        ? len + " characters (ready)"
+        : len + " / " + MIN_PASSPHRASE_LEN + " characters minimum";
+      lockCountEl.classList.toggle("ok", okLen);
+      const matches = lockPassInput.value === lockConfirmInput.value;
+      lockSubmitBtn.disabled = lockBusy || !okLen || !matches;
+      if (lockConfirmInput.value.length > 0 && !matches) {
+        lockErrEl.textContent = "Passphrases do not match.";
+      } else if (lockErrEl.textContent === "Passphrases do not match.") {
+        lockErrEl.textContent = "";
+      }
+    } else if (lockDialogMode === "unlock") {
+      lockUnlockBtn.disabled = lockBusy || lockPassInput.value.length === 0;
+    }
+  }
+
+  function openLockDialog(mode) {
+    lockDialogMode = mode;
+    lockBusy = false;
+    lockErrEl.textContent = "";
+    lockPassInput.value = "";
+    lockConfirmInput.value = "";
+    setPassVisibility(false);
+
+    const isSet = mode === "set";
+    const isUnlock = mode === "unlock";
+    const isManage = mode === "manage";
+
+    lockClose.hidden = isUnlock;
+    lockPassWrap.hidden = isManage;
+    lockConfirmWrap.hidden = !isSet;
+    lockCountEl.hidden = !isSet;
+    lockActionsSet.hidden = !isSet;
+    lockActionsUnlock.hidden = !isUnlock;
+    lockActionsManage.hidden = !isManage;
+
+    if (isSet) {
+      lockTitle.textContent = "Lock pad with passphrase";
+      lockDesc.textContent =
+        "Encrypts this pad with a separate passphrase (at least " +
+        MIN_PASSPHRASE_LEN +
+        " characters, any characters allowed) that is never stored in the URL. If forgotten, the pad cannot be recovered.";
+      lockPassInput.placeholder = "At least " + MIN_PASSPHRASE_LEN + " characters";
+      lockSubmitBtn.textContent = "Lock pad";
+    } else if (isUnlock) {
+      lockTitle.textContent = "Passphrase required";
+      lockDesc.textContent =
+        "This pad is locked with a passphrase. Enter it below to decrypt.";
+      lockPassInput.placeholder = "Enter passphrase";
+      lockUnlockBtn.textContent = "Unlock";
+    } else {
+      lockTitle.textContent = "Pad is locked";
+      lockDesc.textContent =
+        "This pad is encrypted with a separate passphrase. Anyone opening the link must enter it to read or edit.";
+    }
+
+    updateLockFormState();
+    if (!lockDialog.open) lockDialog.showModal();
+    if (!isManage) lockPassInput.focus();
+  }
+
+  lockBtn.addEventListener("click", () => {
+    if (locked) return;
+    lockBtn.blur();
+    if (awaitingPassphrase) openLockDialog("unlock");
+    else if (lockState) openLockDialog("manage");
+    else openLockDialog("set");
+  });
+  lockClose.addEventListener("click", () => {
+    if (!awaitingPassphrase && !lockBusy) lockDialog.close();
+  });
+  lockCancelBtn.addEventListener("click", () => {
+    if (!lockBusy) lockDialog.close();
+  });
+  lockNewBtn.addEventListener("click", openNewPad);
+  lockDialog.addEventListener("cancel", (e) => {
+    if (awaitingPassphrase || lockBusy) e.preventDefault();
+  });
+  lockDialog.addEventListener("click", (e) => {
+    if (e.target === lockDialog && !awaitingPassphrase && !lockBusy) lockDialog.close();
+  });
+  lockEyeBtn.addEventListener("click", () => {
+    setPassVisibility(lockPassInput.type === "password");
+  });
+  lockPassInput.addEventListener("input", updateLockFormState);
+  lockConfirmInput.addEventListener("input", updateLockFormState);
+
+  lockForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (lockBusy) return;
+
+    if (lockDialogMode === "set") {
+      const pass = lockPassInput.value;
+      if (pass.length < MIN_PASSPHRASE_LEN) {
+        lockErrEl.textContent = "Passphrase must be at least " + MIN_PASSPHRASE_LEN + " characters.";
+        return;
+      }
+      if (pass !== lockConfirmInput.value) {
+        lockErrEl.textContent = "Passphrases do not match.";
+        return;
+      }
+      lockBusy = true;
+      lockErrEl.textContent = "";
+      lockSubmitBtn.textContent = "Locking...";
+      updateLockFormState();
+      try {
+        const saltBytes = new Uint8Array(16);
+        crypto.getRandomValues(saltBytes);
+        const key = await derivePassphraseKey(pass, saltBytes, LOCK_ITER);
+        lockState = { key, saltB64: toB64Url(saltBytes), iter: LOCK_ITER };
+        lockPassInput.value = "";
+        lockConfirmInput.value = "";
+        updateLockBtn();
+        lockDialog.close();
+        scheduleSave(true);
+      } catch (err) {
+        lockErrEl.textContent = "Could not derive key: " + err.message;
+      } finally {
+        lockBusy = false;
+        lockSubmitBtn.textContent = "Lock pad";
+        updateLockFormState();
+      }
+    } else if (lockDialogMode === "unlock") {
+      const pass = lockPassInput.value;
+      if (!pass || !pendingLockedFrame) return;
+      lockBusy = true;
+      lockErrEl.textContent = "";
+      lockUnlockBtn.textContent = "Unlocking...";
+      updateLockFormState();
+      try {
+        const env = pendingLockedFrame.env;
+        const saltBytes = fromB64Url(env.salt);
+        const key = await derivePassphraseKey(pass, saltBytes, env.iter);
+        const decInner = await decryptLockedEnvelope(env, key);
+        lockState = { key, saltB64: env.salt, iter: env.iter };
+        lastLockedEnv = env;
+        lastSyncedLockSalt = env.salt;
+        awaitingPassphrase = false;
+        pendingLockedFrame = null;
+        lockPassInput.value = "";
+        editor.disabled = false;
+        lastSyncedText = decInner.text;
+        lastSyncedDrawing = cloneDrawing(decInner.drawing);
+        lastSyncedDrawingJson = JSON.stringify(decInner.drawing);
+        drawing = cloneDrawing(decInner.drawing);
+        drawingJson = lastSyncedDrawingJson;
+        applyTextPreservingCursor(decInner.text, false);
+        diagramCtrl.render();
+        updateLockBtn();
+        refreshStatus();
+        lockDialog.close();
+        editor.focus();
+      } catch (_) {
+        lockErrEl.textContent = "Incorrect passphrase.";
+        lockPassInput.select();
+      } finally {
+        lockBusy = false;
+        lockUnlockBtn.textContent = "Unlock";
+        updateLockFormState();
+      }
+    }
+  });
+
+  lockRemoveBtn.addEventListener("click", () => {
+    if (!lockState || lockBusy) return;
+    lockState = null;
+    lastLockedEnv = null;
+    updateLockBtn();
+    lockDialog.close();
+    scheduleSave(true);
+  });
+
+  lockNowBtn.addEventListener("click", async () => {
+    if (!lockState || lockBusy) return;
+    if (hasUnsyncedChanges() || dirty) {
+      await flushSave();
+    }
+    if (!lastLockedEnv) {
+      await encryptPayload(editor.value, drawing, lockState);
+    }
+    const env = lastLockedEnv;
+    lockDialog.close();
+    if (env) {
+      enterPassphraseLockView(serverVersion, Number(peersEl.textContent) || 1, env);
     }
   });
 
@@ -1628,6 +2050,8 @@
 
     padId = pathId;
     padIdBytes = enc.encode(padId);
+    padIdLockBytes = enc.encode(padId + "|lock");
+    updateLockBtn();
     if (document.visibilityState === "prerender") {
       document.addEventListener(
         "visibilitychange",

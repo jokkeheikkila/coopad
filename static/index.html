@@ -46,6 +46,7 @@
     <span class="peers-wrap" id="peers-wrap" title="1 online" aria-label="1 online"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span id="peers">1</span></span>
     <span class="sep">·</span>
     <button type="button" class="bar-btn active" id="wrap-btn" title="Disable word wrap" aria-label="Disable word wrap" aria-pressed="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/></svg></button>
+    <button type="button" class="bar-btn" id="lock-btn" title="Lock pad with passphrase" aria-label="Lock pad with passphrase" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg></button>
     <span class="bar-tool-wrap" id="save-wrap">
       <button type="button" class="bar-btn" id="save-btn" title="Save pad (TXT / PNG)" aria-label="Save pad" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg></button>
       <div class="bar-popover" role="menu" aria-label="Save format">
@@ -58,6 +59,43 @@
     <button type="button" class="bar-btn" id="about-btn" title="About & shortcuts" aria-label="About & shortcuts">?</button>
   </div>
 </div>
+
+<dialog id="lock-dialog" aria-labelledby="lock-title">
+  <div class="dlg-inner">
+    <div class="dlg-head">
+      <h2 id="lock-title">Lock pad</h2>
+      <button type="button" class="dlg-close" id="lock-close" aria-label="Close">&times;</button>
+    </div>
+    <p id="lock-desc"></p>
+    <form id="lock-form" novalidate>
+      <div class="lock-field" id="lock-pass-wrap">
+        <label for="lock-pass" id="lock-pass-label">Passphrase</label>
+        <div class="lock-input-row">
+          <input type="password" id="lock-pass" autocomplete="off" spellcheck="false" placeholder="Enter at least 20 characters">
+          <button type="button" class="bar-btn lock-eye" id="lock-eye" title="Show passphrase" aria-label="Show passphrase" aria-pressed="false">Show</button>
+        </div>
+        <div class="lock-hint" id="lock-count"></div>
+      </div>
+      <div class="lock-field" id="lock-confirm-wrap">
+        <label for="lock-confirm">Confirm passphrase</label>
+        <input type="password" id="lock-confirm" autocomplete="off" spellcheck="false" placeholder="Re-enter passphrase">
+      </div>
+      <p class="lock-err" id="lock-err" role="alert"></p>
+      <div class="lock-actions" id="lock-actions-set">
+        <button type="button" class="dlg-btn" id="lock-cancel-btn">Cancel</button>
+        <button type="submit" class="dlg-btn primary" id="lock-submit-btn">Lock pad</button>
+      </div>
+      <div class="lock-actions" id="lock-actions-unlock" hidden>
+        <button type="button" class="dlg-btn" id="lock-new-btn">New pad</button>
+        <button type="submit" class="dlg-btn primary" id="lock-unlock-btn">Unlock</button>
+      </div>
+      <div class="lock-actions" id="lock-actions-manage" hidden>
+        <button type="button" class="dlg-btn danger" id="lock-remove-btn">Remove passphrase</button>
+        <button type="button" class="dlg-btn primary" id="lock-now-btn">Lock now</button>
+      </div>
+    </form>
+  </div>
+</dialog>
 
 <dialog id="about-dialog" aria-labelledby="about-title">
   <div class="dlg-inner">

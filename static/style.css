@@ -523,6 +523,100 @@ kbd {
 .dlg-foot a { color: var(--link); text-decoration: none; }
 .dlg-foot a:hover { text-decoration: underline; }
 .theme-toggle { gap: 6px; padding: 4px 8px; }
+.lock-field {
+  margin-bottom: 12px;
+}
+.lock-field label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 5px;
+}
+.lock-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.lock-field input {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--pill-border);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  outline: 0;
+}
+.lock-field input:focus {
+  border-color: var(--accent);
+}
+.lock-eye {
+  flex-shrink: 0;
+  font-size: 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--pill-border);
+}
+.lock-hint {
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.lock-hint.ok {
+  color: var(--ok);
+}
+.lock-err {
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  color: var(--err);
+  min-height: 1em;
+}
+.lock-err:empty {
+  display: none;
+}
+.lock-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 6px;
+}
+.lock-actions[hidden], .lock-field[hidden] {
+  display: none;
+}
+.dlg-btn {
+  appearance: none;
+  border: 1px solid var(--pill-border);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 13px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.dlg-btn:hover {
+  background: var(--hover);
+}
+.dlg-btn.primary {
+  background: var(--link);
+  border-color: var(--link);
+  color: #fff;
+}
+.dlg-btn.primary:hover {
+  filter: brightness(1.06);
+}
+.dlg-btn.danger {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 40%, var(--pill-border));
+}
+.dlg-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 #zoom-pill {
   appearance: none;
   position: fixed;

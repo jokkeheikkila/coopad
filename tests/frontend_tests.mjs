@@ -22,18 +22,23 @@ const helpers = new Function(
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   const { sanitizeDrawing } = diagHelpers;
+  const LOCK_KDF = "pbkdf2-sha256";
+  const LOCK_ITER = 600000;
   let padIdBytes = null;
+  let padIdLockBytes = null;
   let cryptoKey = null;
+  let lockState = null;
+  let lastLockedEnv = null;
   ${appJs.match(/function toB64Url[\s\S]*?function randomB64Url[\s\S]*?\n  \}/)[0]}
-  ${appJs.match(/async function encryptPayload[\s\S]*?async function decryptPayload[\s\S]*?\n  \}/)[0]}
+  ${appJs.match(/async function derivePassphraseKey[\s\S]*?async function decryptPayload[\s\S]*?\n  \}/)[0]}
   ${appJs.match(/function diffBounds[\s\S]*?function adjustPos[\s\S]*?\n  \}/)[0]}
   ${appJs.match(/function shiftHighlights[\s\S]*?\n  \}/)[0]}
   ${appJs.match(/function mergeThreeWay[\s\S]*?\n  \}/)[0]}
   ${appJs.match(/function normalizedColSel[\s\S]*?function extractColumnText[\s\S]*?\n  \}/)[0]}
   return {
-    setContext(id, key) { padIdBytes = enc.encode(id); cryptoKey = key; },
+    setContext(id, key) { padIdBytes = enc.encode(id); padIdLockBytes = enc.encode(id + "|lock"); cryptoKey = key; lockState = null; },
     toB64Url, fromB64Url, randomB64Url,
-    encryptPayload, decryptPayload,
+    derivePassphraseKey, encryptPayload, decryptLockedEnvelope, decryptPayload,
     diffBounds, adjustPos, shiftHighlights, mergeThreeWay,
     applyColumnEdit, extractColumnText,
     ...diagHelpers
@@ -265,6 +270,51 @@ async function makeKey() {
   // must resolve cleanly to remote ("🪀") instead of splicing half-surrogates (\uD83E\uDE01).
   const merged = helpers.mergeThreeWay("😀", "😁", "🪀");
   assert.equal(merged, "🪀");
+}
+
+// 9. Passphrase-locked v3 envelope (PBKDF2-SHA-256 + nested AES-256-GCM): round-trip, wrong passphrase, wrong URL key, and drawings.
+{
+  const urlKey = await makeKey();
+  helpers.setContext("LockedPadTest0000001", urlKey);
+
+  const salt = new Uint8Array(16);
+  webcrypto.getRandomValues(salt);
+  const saltB64 = helpers.toB64Url(salt);
+  const pass = "purple cat eating soup";
+  assert.ok(pass.length >= 20);
+
+  // Use 100k iterations in test for speed while still validating the v3 bounds check (>= 100k).
+  const lockKey = await helpers.derivePassphraseKey(pass, salt, 100000);
+  const lockObj = { key: lockKey, saltB64, iter: 100000 };
+  const sampleDrawing = { strokes: [{ id: "s1", kind: "line", color: "blue", pts: [[10, 10], [50, 50]] }] };
+
+  const ct = await helpers.encryptPayload("Top secret note 🔐", sampleDrawing, lockObj);
+
+  // Opening with only the URL key (no passphrase) returns lockedEnvelope without leaking plaintext.
+  const withoutPass = await helpers.decryptPayload(ct, null);
+  assert.ok(withoutPass.lockedEnvelope);
+  assert.equal(withoutPass.lockedEnvelope.v, 3);
+  assert.equal(withoutPass.lockedEnvelope.kdf, "pbkdf2-sha256");
+  assert.equal("text" in withoutPass, false);
+
+  // Unlocking with the correct passphrase decrypts both text and drawings.
+  const unlocked = await helpers.decryptLockedEnvelope(withoutPass.lockedEnvelope, lockKey);
+  assert.equal(unlocked.text, "Top secret note 🔐");
+  assert.equal(unlocked.drawing.strokes.length, 1);
+
+  // Direct decryptPayload with matching activeLock succeeds seamlessly.
+  const direct = await helpers.decryptPayload(ct, lockObj);
+  assert.equal(direct.text, "Top secret note 🔐");
+  assert.ok(direct.v3Env);
+
+  // Wrong passphrase fails inner GCM authentication.
+  const wrongPassKey = await helpers.derivePassphraseKey("wrong horse battery staple in finland", salt, 100000);
+  await assert.rejects(() => helpers.decryptLockedEnvelope(withoutPass.lockedEnvelope, wrongPassKey));
+
+  // Wrong URL key fails outer GCM authentication.
+  const wrongUrlKey = await makeKey();
+  helpers.setContext("LockedPadTest0000001", wrongUrlKey);
+  await assert.rejects(() => helpers.decryptPayload(ct, lockObj));
 }
 
 console.log("All frontend tests passed!");
