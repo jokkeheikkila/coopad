@@ -25,6 +25,7 @@
 <div id="stage">
   <div id="doc-sizer">
     <div id="doc-surface">
+      <div id="line-numbers" aria-hidden="true"></div>
       <div id="backdrop" aria-hidden="true"><div id="backdrop-inner" class="wrap"></div></div>
       <textarea id="editor" class="wrap" wrap="soft" spellcheck="true" autofocus placeholder="Write or draw something... Share the URL to collaborate in real time."></textarea>
       <div id="col-overlay" aria-hidden="true"><div id="col-box"></div></div>
@@ -46,6 +47,7 @@
     <span class="peers-wrap" id="peers-wrap" title="1 online" aria-label="1 online"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span id="peers">1</span></span>
     <span class="sep">·</span>
     <button type="button" class="bar-btn active" id="wrap-btn" title="Disable word wrap" aria-label="Disable word wrap" aria-pressed="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/></svg></button>
+    <button type="button" class="bar-btn" id="lines-btn" title="Show line numbers" aria-label="Show line numbers" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></svg></button>
     <span class="bar-tool-wrap" id="save-wrap">
       <button type="button" class="bar-btn" id="save-btn" title="Save pad (TXT / PNG)" aria-label="Save pad" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg></button>
       <div class="bar-popover" role="menu" aria-label="Save format">

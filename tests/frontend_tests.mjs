@@ -267,4 +267,18 @@ async function makeKey() {
   assert.equal(merged, "🪀");
 }
 
+// 9. Line numbers default-off toolbar placement, browser persistence, and zero layout shift.
+{
+  const indexHtml = fs.readFileSync(new URL("../static/index.html", import.meta.url), "utf8");
+  const styleCss = fs.readFileSync(new URL("../static/style.css", import.meta.url), "utf8");
+  const wrapIdx = indexHtml.indexOf('id="wrap-btn"');
+  const linesIdx = indexHtml.indexOf('id="lines-btn"');
+  assert.ok(wrapIdx > 0 && linesIdx > wrapIdx, "lines-btn should appear after wrap-btn");
+  assert.match(indexHtml, /id="lines-btn"[^>]*aria-pressed="false"/);
+  assert.match(appJs, /localStorage\.setItem\(WRAP_KEY/);
+  assert.match(appJs, /localStorage\.setItem\(LINES_KEY/);
+  assert.match(appJs, /addEventListener\("storage"/);
+  assert.equal(/#doc-surface\.show-lines\s*\{/.test(styleCss), false, "toggling show-lines must not change editor padding");
+}
+
 console.log("All frontend tests passed!");

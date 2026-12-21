@@ -72,6 +72,69 @@ html, body {
   min-width: 100%;
   min-height: 100%;
   transform-origin: 0 0;
+  --gutter-w: 38px;
+  --editor-pad-l: 48px;
+}
+#line-numbers {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+  display: none;
+  padding: 28px 0 96px 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 15px;
+  line-height: 1.65;
+  tab-size: 4;
+  -moz-tab-size: 4;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+#doc-surface.show-lines #line-numbers {
+  display: block;
+}
+#line-numbers::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--gutter-w);
+  box-sizing: border-box;
+  border-right: 1px solid color-mix(in srgb, var(--pill-border) 75%, transparent);
+}
+#line-numbers.nowrap {
+  width: var(--gutter-w);
+  right: auto;
+  padding: 28px 8px 96px 0;
+  font-size: 12px;
+  line-height: calc(15px * 1.65);
+  text-align: right;
+  white-space: pre;
+  color: color-mix(in srgb, var(--muted) 65%, transparent);
+}
+#line-numbers.wrap .ln-row {
+  position: relative;
+  min-height: calc(15px * 1.65);
+  padding-left: var(--editor-pad-l);
+  padding-right: 32px;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  color: transparent;
+}
+#line-numbers.wrap .ln-row::before {
+  content: attr(data-n);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--gutter-w);
+  padding-right: 8px;
+  box-sizing: border-box;
+  font-size: 12px;
+  line-height: calc(15px * 1.65);
+  text-align: right;
+  color: color-mix(in srgb, var(--muted) 65%, transparent);
 }
 #editor {
   position: relative;
@@ -80,7 +143,7 @@ html, body {
   width: 100%;
   height: 100%;
   margin: 0;
-  padding: 28px 32px 96px;
+  padding: 28px 32px 96px var(--editor-pad-l);
   border: 0;
   outline: 0;
   resize: none;
@@ -116,7 +179,7 @@ html, body {
 #backdrop.show { display: block; }
 #backdrop-inner {
   margin: 0;
-  padding: 28px 32px 96px;
+  padding: 28px 32px 96px var(--editor-pad-l);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   font-size: 15px;
   line-height: 1.65;
