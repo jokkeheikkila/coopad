@@ -261,6 +261,20 @@
     let activeDrawAction = null;
     let pendingDrawRender = false;
     let shiftHeld = false;
+    const activeTouchPointers = new Set();
+    let multiTouchBlocked = false;
+
+    function isTouchBlocked(ev) {
+      if (ev.pointerType !== "touch") return false;
+      return !ev.isPrimary || activeTouchPointers.size > 1 || multiTouchBlocked;
+    }
+
+    function releaseTouchPointer(ev) {
+      if (ev.pointerType === "touch") {
+        activeTouchPointers.delete(ev.pointerId);
+        if (activeTouchPointers.size === 0) multiTouchBlocked = false;
+      }
+    }
     const MAX_UNDO = 100;
     const undoStack = [];
     let undoBtn = null;
@@ -506,6 +520,7 @@
 
     function startNewStroke(ev) {
       if (isLocked() || ev.button !== 0 || !drawOpen) return;
+      if (isTouchBlocked(ev) || activeDrawAction) return;
       if (opts.isPinching && opts.isPinching()) return;
       if (!COLOR_TOOLS.has(drawTool)) return;
       ev.preventDefault();
@@ -521,6 +536,7 @@
       selectedStrokeId = null;
       activeDrawAction = {
         kind: "draw-stroke",
+        pointerId: ev.pointerId,
         strokeKind: drawTool,
         color: drawColor,
         pts: [[sx, sy]],
@@ -595,13 +611,18 @@
         }
 
         g.addEventListener("pointerdown", (ev) => {
-          if (isLocked() || ev.button !== 0) return;
+          if (isLocked() || ev.button !== 0 || isTouchBlocked(ev) || activeDrawAction) return;
           if (drawTool === "eraser") {
             ev.stopPropagation();
             ev.preventDefault();
             editor.blur();
             const removed = deleteStroke(s.id, true);
-            activeDrawAction = { kind: "erase", changed: Boolean(removed), erased: removed ? [removed] : [] };
+            activeDrawAction = {
+              kind: "erase",
+              pointerId: ev.pointerId,
+              changed: Boolean(removed),
+              erased: removed ? [removed] : [],
+            };
             return;
           }
           if (ev.shiftKey || !drawTool || drawTool === "select") {
@@ -616,6 +637,7 @@
             const pt = clientToDocPoint(ev.clientX, ev.clientY);
             activeDrawAction = {
               kind: "drag-stroke",
+              pointerId: ev.pointerId,
               stroke: s,
               startX: pt.x,
               startY: pt.y,
@@ -708,22 +730,54 @@
 
     drawSvg.addEventListener("pointerdown", (ev) => {
       if (isLocked() || ev.button !== 0 || ev.target !== drawSvg || !drawOpen) return;
+      if (isTouchBlocked(ev) || activeDrawAction) return;
       if (COLOR_TOOLS.has(drawTool)) {
         startNewStroke(ev);
       } else if (drawTool === "eraser") {
         ev.preventDefault();
         ev.stopPropagation();
         editor.blur();
-        activeDrawAction = { kind: "erase", changed: false, erased: [] };
+        activeDrawAction = { kind: "erase", pointerId: ev.pointerId, changed: false, erased: [] };
       } else if (selectedStrokeId) {
         selectedStrokeId = null;
         render();
       }
     });
 
+    window.addEventListener("pointerdown", (ev) => {
+      if (ev.pointerType === "touch") {
+        activeTouchPointers.add(ev.pointerId);
+        if (activeTouchPointers.size > 1 || !ev.isPrimary) {
+          multiTouchBlocked = true;
+          cancelActiveAction();
+        }
+      }
+    }, { capture: true });
+
+    window.addEventListener("touchstart", (ev) => {
+      if (ev.touches.length > 1) {
+        multiTouchBlocked = true;
+        cancelActiveAction();
+      }
+    }, { capture: true, passive: true });
+
+    function handleTouchEndClear(ev) {
+      if (ev.touches.length === 0) {
+        activeTouchPointers.clear();
+        multiTouchBlocked = false;
+      }
+    }
+    window.addEventListener("touchend", handleTouchEndClear, { passive: true });
+    window.addEventListener("touchcancel", handleTouchEndClear, { passive: true });
+
     window.addEventListener("pointermove", (ev) => {
       if (!activeDrawAction) return;
       const act = activeDrawAction;
+      if (ev.pointerId !== act.pointerId) return;
+      if (ev.pointerType === "touch" && (activeTouchPointers.size > 1 || multiTouchBlocked)) {
+        cancelActiveAction();
+        return;
+      }
       if (act.kind === "draw-stroke") {
         const pt = clientToDocPoint(ev.clientX, ev.clientY);
         let nx = Math.max(0, Math.min(20000, Math.round(pt.x)));
@@ -789,8 +843,9 @@
       }
     });
 
-    window.addEventListener("pointerup", () => {
-      if (!activeDrawAction) return;
+    window.addEventListener("pointerup", (ev) => {
+      releaseTouchPointer(ev);
+      if (!activeDrawAction || ev.pointerId !== activeDrawAction.pointerId) return;
       const act = activeDrawAction;
       activeDrawAction = null;
       if (act.kind === "draw-stroke") {
@@ -844,6 +899,13 @@
       }
     });
 
+    window.addEventListener("pointercancel", (ev) => {
+      releaseTouchPointer(ev);
+      if (activeDrawAction && ev.pointerId === activeDrawAction.pointerId) {
+        cancelActiveAction();
+      }
+    });
+
     window.addEventListener("keydown", (ev) => {
       if (ev.key === "Shift" && !shiftHeld) {
         shiftHeld = true;
@@ -857,6 +919,9 @@
       }
     });
     window.addEventListener("blur", () => {
+      activeTouchPointers.clear();
+      multiTouchBlocked = false;
+      cancelActiveAction();
       if (shiftHeld) {
         shiftHeld = false;
         drawSvg.classList.remove("shift-held");
