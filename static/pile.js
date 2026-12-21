@@ -16,6 +16,7 @@
   const MIN_PASSPHRASE_LEN = 20;
   const LOCK_KDF = "pbkdf2-sha256";
   const LOCK_ITER = 600000;
+  const REMOVE_HOLD_MS = 900;
 
   const enc = new TextEncoder();
   const dec = new TextDecoder();
@@ -356,8 +357,7 @@
   let activePadId = "";
   let editingPadId = "";
   let draggedPadId = "";
-  let lastRemoved = null;
-  let undoTimer = null;
+  let pendingRemovePadId = "";
 
   // Build mobile open-drawer pill (visible only on narrow screens when viewing a pad)
   const mobileOpenBtn = document.createElement("button");
@@ -394,10 +394,6 @@
       '</div>' +
     '</form>' +
     '<div id="pile-list" class="pile-list" role="list"></div>' +
-    '<div id="pile-undo-bar" class="pile-undo-bar" role="status" aria-live="polite" hidden>' +
-      '<span id="pile-undo-msg" class="pile-undo-msg"></span>' +
-      '<button type="button" id="pile-undo-btn" class="pile-undo-btn">Undo</button>' +
-    '</div>' +
     '<div id="pile-bar" role="toolbar" aria-label="Pile tools">' +
       '<button type="button" class="bar-btn" id="pile-lock-btn" title="Lock pile with passphrase" aria-label="Lock pile with passphrase" aria-pressed="false">' +
         '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>' +
@@ -450,11 +446,28 @@
       '</form>' +
     '</div>';
 
+  const pileRemoveDialog = document.createElement("dialog");
+  pileRemoveDialog.id = "pile-remove-dialog";
+  pileRemoveDialog.setAttribute("aria-labelledby", "pile-remove-title");
+  pileRemoveDialog.innerHTML =
+    '<div class="dlg-inner">' +
+      '<div class="dlg-head">' +
+        '<h2 id="pile-remove-title">Remove pad from pile</h2>' +
+        '<button type="button" class="dlg-close" id="pile-remove-close" aria-label="Close">&times;</button>' +
+      '</div>' +
+      '<p id="pile-remove-desc">The pad itself won\'t be deleted, but removing it from this pile cannot be undone.</p>' +
+      '<div class="lock-actions">' +
+        '<button type="button" class="dlg-btn" id="pile-remove-cancel-btn">Cancel</button>' +
+        '<button type="button" class="dlg-btn danger hold-btn" id="pile-remove-confirm-btn"><span>Hold to remove</span></button>' +
+      '</div>' +
+    '</div>';
+
   const dockEl = document.getElementById("dock");
   if (dockEl) dockEl.insertBefore(mobileOpenBtn, dockEl.firstChild);
   else document.body.appendChild(mobileOpenBtn);
   document.body.appendChild(drawer);
   document.body.appendChild(pileLockDialog);
+  document.body.appendChild(pileRemoveDialog);
 
   const mobileCountEl = document.getElementById("pile-mobile-count");
   const resizeHandle = document.getElementById("pile-resize-handle");
@@ -463,15 +476,15 @@
   const addInput = document.getElementById("pile-add-input");
   const addErrEl = document.getElementById("pile-add-err");
   const listEl = document.getElementById("pile-list");
-  const undoBar = document.getElementById("pile-undo-bar");
-  const undoMsgEl = document.getElementById("pile-undo-msg");
-  const undoBtn = document.getElementById("pile-undo-btn");
   const pileBarEl = document.getElementById("pile-bar");
   const newPadBtn = document.getElementById("pile-new-pad-btn");
   const addUrlBtn = document.getElementById("pile-add-url-btn");
   const pileLockBtn = document.getElementById("pile-lock-btn");
   const copyPileBtn = document.getElementById("pile-copy-btn");
   const newPileBtn = document.getElementById("pile-new-pile-btn");
+  const pileRemoveClose = document.getElementById("pile-remove-close");
+  const pileRemoveCancelBtn = document.getElementById("pile-remove-cancel-btn");
+  const pileRemoveConfirmBtn = document.getElementById("pile-remove-confirm-btn");
 
   const pileLockTitle = document.getElementById("pile-lock-title");
   const pileLockClose = document.getElementById("pile-lock-close");
@@ -1006,7 +1019,7 @@
       delBtn.innerHTML = DEL_ICON;
       delBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        removePad(item.id);
+        confirmRemovePad(item.id);
       });
 
       actions.appendChild(renameBtn);
@@ -1036,61 +1049,88 @@
     }
   }
 
-  function clearUndoRemove() {
-    if (undoTimer) {
-      clearTimeout(undoTimer);
-      undoTimer = null;
+  let removeHoldTimer = null;
+
+  function cancelRemoveHold() {
+    if (removeHoldTimer) {
+      clearTimeout(removeHoldTimer);
+      removeHoldTimer = null;
     }
-    lastRemoved = null;
-    undoBar.hidden = true;
-    undoMsgEl.textContent = "";
+    pileRemoveConfirmBtn.classList.remove("holding");
   }
 
-  function showUndoRemove(item, index, wasActive) {
-    if (undoTimer) {
-      clearTimeout(undoTimer);
-      undoTimer = null;
-    }
-    lastRemoved = {
-      item: { id: item.id, k: item.k, t: item.t },
-      index,
-      wasActive,
-    };
-    const label = item.t || item.id.slice(0, 10);
-    undoMsgEl.textContent = "Removed " + label;
-    undoBar.hidden = false;
-    undoTimer = setTimeout(clearUndoRemove, 8000);
+  function startRemoveHold() {
+    if (!pendingRemovePadId || removeHoldTimer) return;
+    pileRemoveConfirmBtn.classList.add("holding");
+    removeHoldTimer = setTimeout(() => {
+      removeHoldTimer = null;
+      const id = pendingRemovePadId;
+      closeRemoveDialog();
+      if (id) removePad(id);
+    }, REMOVE_HOLD_MS);
   }
 
-  async function undoRemovePad() {
-    if (isPileBlocked() || !lastRemoved) return;
-    const { item, index, wasActive } = lastRemoved;
-    clearUndoRemove();
-    if (!pileData.pads.some((p) => p.id === item.id)) {
-      const insertAt = Math.max(0, Math.min(index, pileData.pads.length));
-      pileData.pads.splice(insertAt, 0, item);
-      refreshPileJson();
-      schedulePileSave(true);
-    }
-    renderPileList();
-    if (wasActive && !activePadId) {
-      await selectPad(item.id);
-    }
+  function closeRemoveDialog() {
+    cancelRemoveHold();
+    pendingRemovePadId = "";
+    if (pileRemoveDialog.open) pileRemoveDialog.close();
   }
 
-  undoBtn.addEventListener("click", () => {
-    undoRemovePad();
+  function confirmRemovePad(id) {
+    if (isPileBlocked()) return;
+    if (!pileData.pads.some((p) => p.id === id)) return;
+    cancelRemoveHold();
+    pendingRemovePadId = id;
+    if (!pileRemoveDialog.open) pileRemoveDialog.showModal();
+    pileRemoveCancelBtn.focus();
+  }
+
+  pileRemoveClose.addEventListener("click", closeRemoveDialog);
+  pileRemoveCancelBtn.addEventListener("click", closeRemoveDialog);
+  pileRemoveDialog.addEventListener("close", () => {
+    cancelRemoveHold();
+    pendingRemovePadId = "";
   });
+  let pileRemoveBackdropDown = false;
+  pileRemoveDialog.addEventListener("pointerdown", (e) => {
+    pileRemoveBackdropDown = e.target === pileRemoveDialog;
+  });
+  pileRemoveDialog.addEventListener("click", (e) => {
+    if (pileRemoveBackdropDown && e.target === pileRemoveDialog) {
+      closeRemoveDialog();
+    }
+    pileRemoveBackdropDown = false;
+  });
+  pileRemoveConfirmBtn.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    startRemoveHold();
+  });
+  pileRemoveConfirmBtn.addEventListener("pointerup", cancelRemoveHold);
+  pileRemoveConfirmBtn.addEventListener("pointerleave", cancelRemoveHold);
+  pileRemoveConfirmBtn.addEventListener("pointercancel", cancelRemoveHold);
+  pileRemoveConfirmBtn.addEventListener("blur", cancelRemoveHold);
+  pileRemoveConfirmBtn.addEventListener("contextmenu", (e) => e.preventDefault());
+  pileRemoveConfirmBtn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (!e.repeat) startRemoveHold();
+    }
+  });
+  pileRemoveConfirmBtn.addEventListener("keyup", (e) => {
+    if (e.key === "Enter" || e.key === " ") cancelRemoveHold();
+  });
+  window.addEventListener("pointerup", cancelRemoveHold);
+  window.addEventListener("pointercancel", cancelRemoveHold);
 
   async function removePad(id) {
     if (isPileBlocked()) return;
     const idx = pileData.pads.findIndex((p) => p.id === id);
     if (idx === -1) return;
-    const [removed] = pileData.pads.splice(idx, 1);
+    pileData.pads.splice(idx, 1);
     const wasActive = activePadId === id;
     refreshPileJson();
     schedulePileSave(true);
-    showUndoRemove(removed, idx, wasActive);
     if (wasActive) {
       selectSeq++;
       activePadId = "";
@@ -1272,7 +1312,7 @@
       clearTimeout(pileSaveTimer);
       pileSaveTimer = null;
     }
-    clearUndoRemove();
+    closeRemoveDialog();
     setAddFormOpen(false);
     editingPadId = "";
     selectSeq++;
