@@ -221,16 +221,41 @@
     const { stage, docSurface, editor, drawSvg, drawWorld, drawBar, drawToolsEl, drawBtn, randomId, isLocked, getDrawing, onMutated, onLayoutChange } = opts;
 
     const DRAW_OPEN_KEY = "coopad-draw-open";
+    const DRAW_TOOL_KEY = "coopad-draw-tool";
+    const DRAW_COLOR_KEY = "coopad-draw-color";
+    const VALID_TOOL_IDS = new Set(TOOL_DEFS.map((t) => t.id));
     function loadDrawOpen() {
       try { return localStorage.getItem(DRAW_OPEN_KEY) === "on"; } catch (_) { return false; }
     }
     function saveDrawOpen(on) {
       try { localStorage.setItem(DRAW_OPEN_KEY, on ? "on" : "off"); } catch (_) {}
     }
+    function loadDrawTool() {
+      try {
+        const v = localStorage.getItem(DRAW_TOOL_KEY) || "";
+        return VALID_TOOL_IDS.has(v) ? v : null;
+      } catch (_) {
+        return null;
+      }
+    }
+    function saveDrawTool(tool) {
+      try { localStorage.setItem(DRAW_TOOL_KEY, tool || ""); } catch (_) {}
+    }
+    function loadDrawColor() {
+      try {
+        const v = localStorage.getItem(DRAW_COLOR_KEY) || "";
+        return STROKE_COLOR_SET.has(v) ? v : "default";
+      } catch (_) {
+        return "default";
+      }
+    }
+    function saveDrawColor(color) {
+      try { localStorage.setItem(DRAW_COLOR_KEY, color || "default"); } catch (_) {}
+    }
 
     let drawOpen = loadDrawOpen();
-    let drawTool = null;
-    let drawColor = "default";
+    let drawTool = drawOpen ? loadDrawTool() : null;
+    let drawColor = loadDrawColor();
     let colorPickerTool = null;
     let selectedStrokeId = null;
     let activeDrawAction = null;
@@ -374,6 +399,7 @@
             colorPickerTool = null;
             drawTool = drawTool === td.id ? null : td.id;
           }
+          saveDrawTool(drawTool);
           renderToolbar();
           renderSvgOnly();
         });
@@ -403,6 +429,8 @@
               drawColor = cd.id;
               drawTool = td.id;
               colorPickerTool = null;
+              saveDrawColor(drawColor);
+              saveDrawTool(drawTool);
               renderToolbar();
             });
             pop.appendChild(sw);
@@ -623,6 +651,7 @@
         drawOpen = true;
         saveDrawOpen(true);
         if (!drawTool) drawTool = "pen";
+        saveDrawTool(drawTool);
         editor.blur();
         render();
       }
@@ -631,6 +660,7 @@
     function pauseDrawingForText() {
       if (!drawTool && !selectedStrokeId && !colorPickerTool) return;
       drawTool = null;
+      saveDrawTool(null);
       colorPickerTool = null;
       selectedStrokeId = null;
       render();
@@ -641,6 +671,7 @@
       drawOpen = false;
       saveDrawOpen(false);
       drawTool = null;
+      saveDrawTool(null);
       colorPickerTool = null;
       selectedStrokeId = null;
       render();
@@ -650,7 +681,6 @@
       cancelActiveAction();
       undoStack.length = 0;
       pendingDrawRender = false;
-      drawTool = null;
       colorPickerTool = null;
       selectedStrokeId = null;
       render();
