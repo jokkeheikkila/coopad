@@ -392,7 +392,7 @@ async function makeKey() {
   });
   assert.equal(sanitized.pads[0].t.length, 50);
 
-  // Drag reorder helper and search filter helper.
+  // Drag reorder helper.
   const list3 = [
     { id: "PadOne1234567890", k: keyA, t: "Alpha notes" },
     { id: "PadTwo1234567890", k: keyB, t: "Beta tasks" },
@@ -407,9 +407,6 @@ async function makeKey() {
     ["PadTwo1234567890", "PadOne1234567890", "PadThree12345678"]
   );
   assert.equal(pile.reorderPads(list3, "PadOne1234567890", "PadTwo1234567890", false), null);
-  assert.deepEqual(pile.filterPads(list3, "beta").map((p) => p.id), ["PadTwo1234567890"]);
-  assert.deepEqual(pile.filterPads(list3, "padthree").map((p) => p.id), ["PadThree12345678"]);
-  assert.equal(pile.filterPads(list3, "").length, 3);
 
   // 3-way merge preserves local reorder when remote only renames or adds.
   const baseOrder = { pads: list3 };

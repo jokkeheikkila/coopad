@@ -118,15 +118,6 @@
     return next;
   }
 
-  function filterPads(pads, query) {
-    const q = typeof query === "string" ? query.trim().toLowerCase() : "";
-    if (!q) return pads;
-    return pads.filter((item) => {
-      const label = (item.t || item.id.slice(0, 10)).toLowerCase();
-      return label.includes(q) || item.id.toLowerCase().includes(q);
-    });
-  }
-
   function mergePileThreeWay(base, local, remote) {
     const b = sanitizePile(base);
     const l = sanitizePile(local);
@@ -315,7 +306,6 @@
     parseCoopadUrl,
     sanitizePile,
     reorderPads,
-    filterPads,
     mergePileThreeWay,
     derivePassphraseKey,
     encryptPilePayload,
@@ -365,7 +355,6 @@
   let lastSyncedPileJson = pileDataJson;
   let activePadId = "";
   let editingPadId = "";
-  let searchQuery = "";
   let draggedPadId = "";
   let lastRemoved = null;
   let undoTimer = null;
@@ -387,11 +376,6 @@
   drawer.innerHTML =
     '<div id="pile-resize-handle" class="pile-resize-handle" aria-hidden="true"></div>' +
     '<div class="pile-top">' +
-      '<div class="pile-search-wrap">' +
-        '<svg class="pile-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>' +
-        '<input type="text" id="pile-search-input" autocomplete="off" spellcheck="false" placeholder="Search pads..." aria-label="Search pads">' +
-        '<button type="button" id="pile-search-clear" class="pile-search-clear" title="Clear search" aria-label="Clear search" hidden>&times;</button>' +
-      '</div>' +
       '<div class="pile-top-actions" role="toolbar" aria-label="Add pads">' +
         '<button type="button" class="bar-btn" id="pile-new-pad-btn" title="New pad in pile" aria-label="New pad in pile">' +
           '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>' +
@@ -414,18 +398,16 @@
       '<span id="pile-undo-msg" class="pile-undo-msg"></span>' +
       '<button type="button" id="pile-undo-btn" class="pile-undo-btn">Undo</button>' +
     '</div>' +
-    '<div class="pile-foot">' +
-      '<div id="pile-bar" role="toolbar" aria-label="Pile tools">' +
-        '<button type="button" class="bar-btn" id="pile-lock-btn" title="Lock pile with passphrase" aria-label="Lock pile with passphrase" aria-pressed="false">' +
-          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>' +
-        '</button>' +
-        '<button type="button" class="bar-btn" id="pile-copy-btn" title="Copy pile share link" aria-label="Copy pile share link">' +
-          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>' +
-        '</button>' +
-        '<button type="button" class="bar-btn" id="pile-new-pile-btn" title="Open a new empty pile" aria-label="Open a new empty pile">' +
-          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.6 18.5H3.2A1.2 1.2 0 0 1 2 17.3V2.7A1.2 1.2 0 0 1 3.2 1.5H11l1.7 1.7"/><g transform="translate(8.5 4.2) rotate(16 6.5 8.5)"><path d="M1.2 0h7.6L13 4.2v11.6a1.2 1.2 0 0 1-1.2 1.2H1.2A1.2 1.2 0 0 1 0 15.8V1.2A1.2 1.2 0 0 1 1.2 0z"/><polyline points="8.8 0 8.8 4.2 13 4.2"/><line x1="6.5" y1="8.7" x2="6.5" y2="13.3"/><line x1="4.2" y1="11" x2="8.8" y2="11"/></g></svg>' +
-        '</button>' +
-      '</div>' +
+    '<div id="pile-bar" role="toolbar" aria-label="Pile tools">' +
+      '<button type="button" class="bar-btn" id="pile-lock-btn" title="Lock pile with passphrase" aria-label="Lock pile with passphrase" aria-pressed="false">' +
+        '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>' +
+      '</button>' +
+      '<button type="button" class="bar-btn" id="pile-copy-btn" title="Copy pile share link" aria-label="Copy pile share link">' +
+        '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>' +
+      '</button>' +
+      '<button type="button" class="bar-btn" id="pile-new-pile-btn" title="Open a new empty pile" aria-label="Open a new empty pile">' +
+        '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.6 18.5H3.2A1.2 1.2 0 0 1 2 17.3V2.7A1.2 1.2 0 0 1 3.2 1.5H11l1.7 1.7"/><g transform="translate(8.5 4.2) rotate(16 6.5 8.5)"><path d="M1.2 0h7.6L13 4.2v11.6a1.2 1.2 0 0 1-1.2 1.2H1.2A1.2 1.2 0 0 1 0 15.8V1.2A1.2 1.2 0 0 1 1.2 0z"/><polyline points="8.8 0 8.8 4.2 13 4.2"/><line x1="6.5" y1="8.7" x2="6.5" y2="13.3"/><line x1="4.2" y1="11" x2="8.8" y2="11"/></g></svg>' +
+      '</button>' +
     '</div>';
 
   const pileLockDialog = document.createElement("dialog");
@@ -476,8 +458,6 @@
 
   const mobileCountEl = document.getElementById("pile-mobile-count");
   const resizeHandle = document.getElementById("pile-resize-handle");
-  const searchInput = document.getElementById("pile-search-input");
-  const searchClearBtn = document.getElementById("pile-search-clear");
   const pileStatusEl = document.getElementById("pile-status");
   const addForm = document.getElementById("pile-add-form");
   const addInput = document.getElementById("pile-add-input");
@@ -755,7 +735,7 @@
   }
 
   function minDrawerWidth() {
-    const barW = pileBarEl ? Math.ceil(pileBarEl.getBoundingClientRect().width) + 28 : 0;
+    const barW = pileBarEl ? Math.ceil(pileBarEl.getBoundingClientRect().width) + 48 : 0;
     return Math.max(MIN_DRAWER_W, barW);
   }
 
@@ -848,29 +828,6 @@
 
   if (editorApi.syncLayout) editorApi.syncLayout();
 
-  function setSearchQuery(raw) {
-    searchInput.value = raw;
-    searchQuery = raw.trim().toLowerCase();
-    searchClearBtn.hidden = !raw;
-    renderPileList();
-  }
-
-  searchInput.addEventListener("input", () => {
-    searchQuery = searchInput.value.trim().toLowerCase();
-    searchClearBtn.hidden = !searchInput.value;
-    renderPileList();
-  });
-  searchInput.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && searchInput.value) {
-      e.preventDefault();
-      setSearchQuery("");
-    }
-  });
-  searchClearBtn.addEventListener("click", () => {
-    setSearchQuery("");
-    searchInput.focus();
-  });
-
   function clearDropIndicators() {
     for (const el of listEl.querySelectorAll(".pile-item.drop-before, .pile-item.drop-after, .pile-item.dragging")) {
       el.classList.remove("drop-before", "drop-after", "dragging");
@@ -899,18 +856,9 @@
       return;
     }
 
-    const visiblePads = filterPads(pileData.pads, searchQuery);
-    if (visiblePads.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "pile-empty";
-      empty.textContent = "No matching pads.";
-      listEl.appendChild(empty);
-      return;
-    }
+    const canDrag = !editingPadId && !isPileBlocked() && pileData.pads.length > 1;
 
-    const canDrag = !searchQuery && !editingPadId && !isPileBlocked() && pileData.pads.length > 1;
-
-    for (const item of visiblePads) {
+    for (const item of pileData.pads) {
       const row = document.createElement("div");
       row.className = "pile-item" + (item.id === activePadId ? " active" : "");
       row.setAttribute("role", "listitem");
@@ -1175,7 +1123,6 @@
     refreshPileJson();
     schedulePileSave(true);
     setAddFormOpen(false);
-    if (searchQuery) setSearchQuery("");
     if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(false);
     await selectPad(id);
   });
@@ -1197,7 +1144,6 @@
     const existing = pileData.pads.find((p) => p.id === parsed.id);
     if (existing) {
       setAddFormOpen(false);
-      if (searchQuery) setSearchQuery("");
       if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(false);
       await selectPad(existing.id);
       return;
@@ -1206,7 +1152,6 @@
     refreshPileJson();
     schedulePileSave(true);
     setAddFormOpen(false);
-    if (searchQuery) setSearchQuery("");
     if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(false);
     await selectPad(parsed.id);
   });
