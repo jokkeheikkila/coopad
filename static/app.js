@@ -1852,7 +1852,8 @@
 
     if (isSet) {
       lockTitle.textContent = "Lock pad with passphrase";
-      lockDesc.textContent = "Protect this pad with a separate passphrase.";
+      lockDesc.textContent =
+        "Already protected by its private URL — add a passphrase for an extra layer of security.";
       lockPassInput.placeholder = "At least " + MIN_PASSPHRASE_LEN + " characters";
       lockSubmitBtn.textContent = "Lock pad";
     } else if (isUnlock) {
