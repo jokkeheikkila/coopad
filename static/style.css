@@ -605,16 +605,18 @@ dialog a:hover { text-decoration: underline; }
   border-radius: 8px;
   cursor: pointer;
 }
-.dlg-btn:hover {
-  background: var(--hover);
-}
 .dlg-btn.primary {
   background: var(--link);
   border-color: var(--link);
   color: #fff;
 }
-.dlg-btn.primary:hover {
-  filter: brightness(1.06);
+@media (hover: hover) and (pointer: fine) {
+  .dlg-btn:hover {
+    background: var(--hover);
+  }
+  .dlg-btn.primary:hover {
+    filter: brightness(1.06);
+  }
 }
 .dlg-btn.danger {
   color: var(--err);
@@ -625,6 +627,8 @@ dialog a:hover { text-decoration: underline; }
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
   touch-action: none;
   transition: transform 0.12s ease, border-color 0.12s ease;
 }
@@ -639,6 +643,7 @@ dialog a:hover { text-decoration: underline; }
   pointer-events: none;
 }
 .dlg-btn.hold-btn.holding {
+  background: transparent;
   transform: scale(0.97);
   border-color: var(--err);
 }
