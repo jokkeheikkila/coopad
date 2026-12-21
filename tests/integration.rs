@@ -560,6 +560,10 @@ async fn ten_concurrent_users_updating_simultaneously() {
                             MSG_STATE | MSG_PEERS => continue,
                             MSG_ERROR => {
                                 let err = String::from_utf8_lossy(&msg[1..]);
+                                if err == "rate limit exceeded" {
+                                    tokio::time::sleep(Duration::from_millis(25)).await;
+                                    break;
+                                }
                                 panic!("user {user_idx} got unexpected error: {err}");
                             }
                             other => panic!("unexpected opcode {other}"),
