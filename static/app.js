@@ -61,7 +61,6 @@
   const lockCancelBtn = document.getElementById("lock-cancel-btn");
   const lockSubmitBtn = document.getElementById("lock-submit-btn");
   const lockActionsUnlock = document.getElementById("lock-actions-unlock");
-  const lockNewBtn = document.getElementById("lock-new-btn");
   const lockUnlockBtn = document.getElementById("lock-unlock-btn");
   const lockActionsManage = document.getElementById("lock-actions-manage");
   const lockRemoveBtn = document.getElementById("lock-remove-btn");
@@ -290,14 +289,36 @@
     );
   }
 
+  function parsePadBody(obj) {
+    if (obj && typeof obj.b === "string") {
+      return { text: obj.b, drawing: sanitizeDrawing(obj.d) };
+    }
+    throw new Error("unsupported payload format");
+  }
+
+  function extractLockMeta(obj) {
+    const m = obj && obj.lock && typeof obj.lock === "object" ? obj.lock : obj && obj.v === 3 ? obj : null;
+    if (
+      m &&
+      m.kdf === LOCK_KDF &&
+      typeof m.salt === "string" &&
+      typeof m.iv === "string" &&
+      typeof m.ct === "string" &&
+      Number.isInteger(m.iter) &&
+      m.iter >= 100000 &&
+      m.iter <= 5000000
+    ) {
+      return m;
+    }
+    return null;
+  }
+
   async function encryptPayload(text, dr, activeLock = lockState) {
     const iv = new Uint8Array(12);
     crypto.getRandomValues(iv);
     const clean = dr ? sanitizeDrawing(dr) : { strokes: [] };
-    const inner = clean.strokes.length
-      ? { v: 2, t: "text", b: text, d: clean }
-      : { v: 1, t: "text", b: text };
-    let env = inner;
+    const body = clean.strokes.length ? { b: text, d: clean } : { b: text };
+    let env = body;
     if (activeLock && activeLock.key && activeLock.saltB64) {
       const innerIv = new Uint8Array(12);
       crypto.getRandomValues(innerIv);
@@ -305,18 +326,18 @@
         await crypto.subtle.encrypt(
           { name: "AES-GCM", iv: innerIv, additionalData: padIdLockBytes },
           activeLock.key,
-          enc.encode(JSON.stringify(inner))
+          enc.encode(JSON.stringify(body))
         )
       );
-      env = {
-        v: 3,
+      const lockMeta = {
         kdf: LOCK_KDF,
         iter: activeLock.iter,
         salt: activeLock.saltB64,
         iv: toB64Url(innerIv),
         ct: toB64Url(innerCt),
       };
-      lastLockedEnv = env;
+      env = { lock: lockMeta };
+      lastLockedEnv = lockMeta;
     }
     const payload = enc.encode(JSON.stringify(env));
     const ct = new Uint8Array(
@@ -332,9 +353,9 @@
     return out;
   }
 
-  async function decryptLockedEnvelope(env, key) {
-    const innerIv = fromB64Url(env.iv);
-    const innerCt = fromB64Url(env.ct);
+  async function decryptLockedEnvelope(lockMeta, key) {
+    const innerIv = fromB64Url(lockMeta.iv);
+    const innerCt = fromB64Url(lockMeta.ct);
     if (innerIv.length !== 12 || innerCt.length < 16) {
       throw new Error("invalid locked envelope");
     }
@@ -343,12 +364,7 @@
       key,
       innerCt
     );
-    const inner = JSON.parse(dec.decode(plain));
-    if (inner && inner.t === "text" && typeof inner.b === "string") {
-      if (inner.v === 1) return { text: inner.b, drawing: { strokes: [] } };
-      if (inner.v === 2) return { text: inner.b, drawing: sanitizeDrawing(inner.d) };
-    }
-    throw new Error("unsupported inner payload format");
+    return parsePadBody(JSON.parse(dec.decode(plain)));
   }
 
   async function decryptPayload(bytes, activeLock = lockState) {
@@ -362,32 +378,19 @@
       ct
     );
     const parsed = JSON.parse(dec.decode(plain));
-    if (
-      parsed &&
-      parsed.v === 3 &&
-      parsed.kdf === LOCK_KDF &&
-      typeof parsed.salt === "string" &&
-      typeof parsed.iv === "string" &&
-      typeof parsed.ct === "string" &&
-      Number.isInteger(parsed.iter) &&
-      parsed.iter >= 100000 &&
-      parsed.iter <= 5000000
-    ) {
-      if (activeLock && activeLock.key && activeLock.saltB64 === parsed.salt && activeLock.iter === parsed.iter) {
+    const lockMeta = extractLockMeta(parsed);
+    if (lockMeta) {
+      if (activeLock && activeLock.key && activeLock.saltB64 === lockMeta.salt && activeLock.iter === lockMeta.iter) {
         try {
-          const decInner = await decryptLockedEnvelope(parsed, activeLock.key);
-          return { text: decInner.text, drawing: decInner.drawing, v3Env: parsed };
+          const decInner = await decryptLockedEnvelope(lockMeta, activeLock.key);
+          return { text: decInner.text, drawing: decInner.drawing, lockMeta };
         } catch (_) {
           // Passphrase mismatch; fall through to request passphrase.
         }
       }
-      return { lockedEnvelope: parsed };
+      return { lockedEnvelope: lockMeta };
     }
-    if (parsed && parsed.t === "text" && typeof parsed.b === "string") {
-      if (parsed.v === 1) return { text: parsed.b, drawing: { strokes: [] } };
-      if (parsed.v === 2) return { text: parsed.b, drawing: sanitizeDrawing(parsed.d) };
-    }
-    throw new Error("unsupported payload format");
+    return parsePadBody(parsed);
   }
 
   function diffBounds(a, b) {
@@ -858,6 +861,8 @@
     zoomAt(docScale * factor, e.clientX - sRect.left, e.clientY - sRect.top);
   }, { passive: false });
 
+  const DEFAULT_PLACEHOLDER = editor.placeholder;
+
   function enterPassphraseLockView(version, peers, env) {
     serverVersion = version;
     initialized = true;
@@ -872,6 +877,7 @@
     inFlightDrawingJson = null;
     inFlightLockSalt = null;
     editor.value = "";
+    editor.placeholder = "";
     editor.disabled = true;
     lastEditorText = "";
     lastSyncedText = "";
@@ -907,21 +913,22 @@
       return;
     }
 
-    if (remote.v3Env) {
-      lastLockedEnv = remote.v3Env;
-      lastSyncedLockSalt = remote.v3Env.salt;
+    if (remote.lockMeta) {
+      lastLockedEnv = remote.lockMeta;
+      lastSyncedLockSalt = remote.lockMeta.salt;
     } else if (lockState && !inFlight && !dirty) {
       lockState = null;
       lastLockedEnv = null;
       lastSyncedLockSalt = "";
       updateLockBtn();
-    } else if (!remote.v3Env) {
+    } else if (!remote.lockMeta) {
       lastSyncedLockSalt = "";
     }
 
     if (awaitingPassphrase) {
       awaitingPassphrase = false;
       pendingLockedFrame = null;
+      editor.placeholder = DEFAULT_PLACEHOLDER;
       editor.disabled = false;
       if (lockDialog.open && lockDialogMode === "unlock") lockDialog.close();
       updateLockBtn();
@@ -1835,6 +1842,7 @@
     const isManage = mode === "manage";
 
     lockClose.hidden = isUnlock;
+    lockDialog.setAttribute("closedby", isUnlock ? "none" : "closerequest");
     lockPassWrap.hidden = isManage;
     lockConfirmWrap.hidden = !isSet;
     lockCountEl.hidden = !isSet;
@@ -1844,10 +1852,7 @@
 
     if (isSet) {
       lockTitle.textContent = "Lock pad with passphrase";
-      lockDesc.textContent =
-        "Encrypts this pad with a separate passphrase (at least " +
-        MIN_PASSPHRASE_LEN +
-        " characters, any characters allowed) that is never stored in the URL. If forgotten, the pad cannot be recovered.";
+      lockDesc.textContent = "";
       lockPassInput.placeholder = "At least " + MIN_PASSPHRASE_LEN + " characters";
       lockSubmitBtn.textContent = "Lock pad";
     } else if (isUnlock) {
@@ -1858,8 +1863,7 @@
       lockUnlockBtn.textContent = "Unlock";
     } else {
       lockTitle.textContent = "Pad is locked";
-      lockDesc.textContent =
-        "This pad is encrypted with a separate passphrase. Anyone opening the link must enter it to read or edit.";
+      lockDesc.textContent = "This pad is encrypted with a separate passphrase.";
     }
 
     updateLockFormState();
@@ -1880,12 +1884,24 @@
   lockCancelBtn.addEventListener("click", () => {
     if (!lockBusy) lockDialog.close();
   });
-  lockNewBtn.addEventListener("click", openNewPad);
   lockDialog.addEventListener("cancel", (e) => {
     if (awaitingPassphrase || lockBusy) e.preventDefault();
   });
+  lockDialog.addEventListener("close", () => {
+    if (awaitingPassphrase && !lockDialog.open) {
+      lockDialog.showModal();
+      lockPassInput.focus();
+    }
+  });
+  let lockBackdropDown = false;
+  lockDialog.addEventListener("pointerdown", (e) => {
+    lockBackdropDown = e.target === lockDialog;
+  });
   lockDialog.addEventListener("click", (e) => {
-    if (e.target === lockDialog && !awaitingPassphrase && !lockBusy) lockDialog.close();
+    if (lockBackdropDown && e.target === lockDialog && !awaitingPassphrase && !lockBusy) {
+      lockDialog.close();
+    }
+    lockBackdropDown = false;
   });
   lockEyeBtn.addEventListener("click", () => {
     setPassVisibility(lockPassInput.type === "password");
@@ -1946,6 +1962,7 @@
         awaitingPassphrase = false;
         pendingLockedFrame = null;
         lockPassInput.value = "";
+        editor.placeholder = DEFAULT_PLACEHOLDER;
         editor.disabled = false;
         lastSyncedText = decInner.text;
         lastSyncedDrawing = cloneDrawing(decInner.drawing);
@@ -1995,7 +2012,14 @@
 
   aboutBtn.addEventListener("click", () => aboutDialog.showModal());
   aboutClose.addEventListener("click", () => aboutDialog.close());
-  aboutDialog.addEventListener("click", (e) => { if (e.target === aboutDialog) aboutDialog.close(); });
+  let aboutBackdropDown = false;
+  aboutDialog.addEventListener("pointerdown", (e) => {
+    aboutBackdropDown = e.target === aboutDialog;
+  });
+  aboutDialog.addEventListener("click", (e) => {
+    if (aboutBackdropDown && e.target === aboutDialog) aboutDialog.close();
+    aboutBackdropDown = false;
+  });
 
   async function init() {
     if (navigator.webdriver) {

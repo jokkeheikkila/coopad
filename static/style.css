@@ -475,6 +475,7 @@ dialog::backdrop {
   cursor: pointer;
 }
 .dlg-close:hover { background: var(--hover); color: var(--fg); }
+.dlg-close[hidden], #lock-desc:empty { display: none; }
 dialog p {
   margin: 0 0 12px;
   font-size: 13px;

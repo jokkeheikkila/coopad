@@ -169,9 +169,9 @@ async function makeKey() {
   const key = await makeKey();
   helpers.setContext("VectorStrokePad00001", key);
 
-  // Empty drawing uses compact v1 (53 bytes for empty text).
+  // Empty drawing uses compact body (36 bytes for empty text: 12B IV + 8B `{"b":""}` + 16B GCM tag).
   const ctEmpty = await helpers.encryptPayload("", { strokes: [] });
-  assert.equal(ctEmpty.length, 53);
+  assert.equal(ctEmpty.length, 36);
   assert.deepEqual(await helpers.decryptPayload(ctEmpty), {
     text: "",
     drawing: { strokes: [] },
@@ -272,7 +272,7 @@ async function makeKey() {
   assert.equal(merged, "🪀");
 }
 
-// 9. Passphrase-locked v3 envelope (PBKDF2-SHA-256 + nested AES-256-GCM): round-trip, wrong passphrase, wrong URL key, and drawings.
+// 9. Passphrase-locked envelope (PBKDF2-SHA-256 + nested AES-256-GCM): round-trip, wrong passphrase, wrong URL key, and drawings.
 {
   const urlKey = await makeKey();
   helpers.setContext("LockedPadTest0000001", urlKey);
@@ -283,7 +283,7 @@ async function makeKey() {
   const pass = "purple cat eating soup";
   assert.ok(pass.length >= 20);
 
-  // Use 100k iterations in test for speed while still validating the v3 bounds check (>= 100k).
+  // Use 100k iterations in test for speed while still validating the lock bounds check (>= 100k).
   const lockKey = await helpers.derivePassphraseKey(pass, salt, 100000);
   const lockObj = { key: lockKey, saltB64, iter: 100000 };
   const sampleDrawing = { strokes: [{ id: "s1", kind: "line", color: "blue", pts: [[10, 10], [50, 50]] }] };
@@ -293,7 +293,6 @@ async function makeKey() {
   // Opening with only the URL key (no passphrase) returns lockedEnvelope without leaking plaintext.
   const withoutPass = await helpers.decryptPayload(ct, null);
   assert.ok(withoutPass.lockedEnvelope);
-  assert.equal(withoutPass.lockedEnvelope.v, 3);
   assert.equal(withoutPass.lockedEnvelope.kdf, "pbkdf2-sha256");
   assert.equal("text" in withoutPass, false);
 
@@ -305,7 +304,7 @@ async function makeKey() {
   // Direct decryptPayload with matching activeLock succeeds seamlessly.
   const direct = await helpers.decryptPayload(ct, lockObj);
   assert.equal(direct.text, "Top secret note 🔐");
-  assert.ok(direct.v3Env);
+  assert.ok(direct.lockMeta);
 
   // Wrong passphrase fails inner GCM authentication.
   const wrongPassKey = await helpers.derivePassphraseKey("wrong horse battery staple in finland", salt, 100000);
