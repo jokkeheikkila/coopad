@@ -73,6 +73,9 @@ html, body {
   min-height: 100%;
   transform-origin: 0 0;
   --gutter-w: 38px;
+  --editor-pad-l: 32px;
+}
+#doc-surface.show-lines {
   --editor-pad-l: 48px;
 }
 #line-numbers {

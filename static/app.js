@@ -215,8 +215,9 @@
     } else {
       lastLnText = null;
       lastLnWrap = null;
-      renderLineNumbers();
     }
+    syncDocSize();
+    renderColSel();
   }
   linesBtn.addEventListener("click", () => {
     const next = !showLineNumbers;
