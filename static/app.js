@@ -26,7 +26,6 @@
   const docSurface = document.getElementById("doc-surface");
   const zoomPill = document.getElementById("zoom-pill");
   const editor = document.getElementById("editor");
-  const lineNumbersEl = document.getElementById("line-numbers");
   const backdrop = document.getElementById("backdrop");
   const backdropInner = document.getElementById("backdrop-inner");
   const colOverlay = document.getElementById("col-overlay");
@@ -42,7 +41,6 @@
   const peersWrap = document.getElementById("peers-wrap");
   const banner = document.getElementById("banner");
   const wrapBtn = document.getElementById("wrap-btn");
-  const linesBtn = document.getElementById("lines-btn");
   const drawBtn = document.getElementById("draw-btn");
   const themeBtn = document.getElementById("theme-btn");
   const themeColorMeta = document.getElementById("theme-color");
@@ -135,100 +133,6 @@
     try { localStorage.setItem(WRAP_KEY, next ? "on" : "off"); } catch (_) {}
     applyWrap(next);
     wrapBtn.blur();
-  });
-
-  const LINES_KEY = "coopad-lines";
-  const GUTTER_W = 38;
-  let showLineNumbers = false;
-  let lastLnText = null;
-  let lastLnWrap = null;
-  let lastLnCount = 0;
-
-  function activeLineNumbers() {
-    try { return localStorage.getItem(LINES_KEY) === "on"; } catch (_) { return false; }
-  }
-
-  function renderLineNumbers() {
-    if (!showLineNumbers) return;
-    const text = editor.value;
-    const wrapOn = editor.classList.contains("wrap");
-    if (text === lastLnText && wrapOn === lastLnWrap) return;
-
-    const lines = text.split("\n");
-    const count = lines.length;
-
-    lineNumbersEl.classList.toggle("wrap", wrapOn);
-    lineNumbersEl.classList.toggle("nowrap", !wrapOn);
-
-    if (wrapOn) {
-      if (lastLnWrap === false) lineNumbersEl.textContent = "";
-      const children = lineNumbersEl.children;
-      const existing = children.length;
-      const common = Math.min(existing, count);
-      for (let i = 0; i < common; i++) {
-        const row = children[i];
-        const line = lines[i];
-        if (row.textContent !== line) row.textContent = line;
-      }
-      if (count > existing) {
-        const frag = document.createDocumentFragment();
-        for (let i = existing; i < count; i++) {
-          const row = document.createElement("div");
-          row.className = "ln-row";
-          row.dataset.n = String(i + 1);
-          row.textContent = lines[i];
-          frag.appendChild(row);
-        }
-        lineNumbersEl.appendChild(frag);
-      } else if (count < existing) {
-        for (let i = existing - 1; i >= count; i--) {
-          children[i].remove();
-        }
-      }
-    } else {
-      if (lastLnWrap !== false || count !== lastLnCount) {
-        const nums = new Array(count);
-        for (let i = 0; i < count; i++) nums[i] = i + 1;
-        lineNumbersEl.textContent = nums.join("\n");
-      }
-    }
-
-    lastLnText = text;
-    lastLnWrap = wrapOn;
-    lastLnCount = count;
-  }
-
-  function applyLineNumbers(on) {
-    showLineNumbers = Boolean(on);
-    docSurface.classList.toggle("show-lines", showLineNumbers);
-    linesBtn.classList.toggle("active", showLineNumbers);
-    linesBtn.setAttribute("aria-pressed", String(showLineNumbers));
-    const label = showLineNumbers ? "Hide line numbers" : "Show line numbers";
-    linesBtn.title = label;
-    linesBtn.setAttribute("aria-label", label);
-    if (!showLineNumbers) {
-      lineNumbersEl.textContent = "";
-      lineNumbersEl.classList.remove("wrap", "nowrap");
-      lastLnText = null;
-      lastLnWrap = null;
-      lastLnCount = 0;
-    } else {
-      lastLnText = null;
-      lastLnWrap = null;
-    }
-    syncDocSize();
-    renderColSel();
-  }
-  linesBtn.addEventListener("click", () => {
-    const next = !showLineNumbers;
-    try { localStorage.setItem(LINES_KEY, next ? "on" : "off"); } catch (_) {}
-    applyLineNumbers(next);
-    linesBtn.blur();
-  });
-
-  window.addEventListener("storage", (e) => {
-    if (e.key === WRAP_KEY) applyWrap(activeWrap());
-    else if (e.key === LINES_KEY) applyLineNumbers(activeLineNumbers());
   });
 
   const THEME_KEY = "coopad-theme";
@@ -469,7 +373,6 @@
   }
 
   function syncDocSize() {
-    renderLineNumbers();
     const prevLeft = stage.scrollLeft;
     const prevTop = stage.scrollTop;
     const vw = stage.clientWidth || window.innerWidth || 1024;
@@ -1463,8 +1366,6 @@
     const rootCs = getComputedStyle(document.documentElement);
     const bg = rootCs.getPropertyValue("--bg").trim() || "#f2eee7";
     const fg = rootCs.getPropertyValue("--fg").trim() || "#4d4a44";
-    const muted = rootCs.getPropertyValue("--muted").trim() || "#69665f";
-    const pillBorder = rootCs.getPropertyValue("--pill-border").trim() || "#dcd6ca";
     const strokeColors = {
       default: rootCs.getPropertyValue("--stroke-default").trim() || fg,
       red: rootCs.getPropertyValue("--stroke-red").trim() || "#dc4c4c",
@@ -1483,42 +1384,14 @@
     const padT = parseFloat(edCs.paddingTop) || 28;
     const wrapOn = editor.classList.contains("wrap");
     const maxTextW = Math.max(60, w - padL - padR);
-    const rawLines = editor.value.split("\n");
-    const gutterW = showLineNumbers ? GUTTER_W : 0;
 
-    if (showLineNumbers && gutterW > 0) {
-      ctx.save();
-      ctx.globalAlpha = 0.75;
-      ctx.strokeStyle = pillBorder;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(gutterW - 0.5, 0);
-      ctx.lineTo(gutterW - 0.5, h);
-      ctx.stroke();
-      ctx.restore();
-    }
-
+    ctx.font = edCs.font;
+    ctx.fillStyle = fg;
     ctx.textBaseline = "top";
     const yOffset = (lineH - fontSize) / 2;
-    const lnFontSize = 12;
-    const lnYOffset = (lineH - lnFontSize) / 2;
-    const lnFont = lnFontSize + "px " + edCs.fontFamily;
     let row = 0;
-    for (let i = 0; i < rawLines.length; i++) {
-      ctx.font = edCs.font;
-      const rendered = wrapOn ? wrapCanvasLine(ctx, rawLines[i], maxTextW) : [rawLines[i]];
-      if (showLineNumbers && gutterW > 0) {
-        ctx.save();
-        ctx.font = lnFont;
-        ctx.fillStyle = muted;
-        ctx.globalAlpha = 0.65;
-        ctx.textAlign = "right";
-        ctx.fillText(String(i + 1), gutterW - 8, padT + row * lineH + lnYOffset);
-        ctx.restore();
-      }
-      ctx.font = edCs.font;
-      ctx.fillStyle = fg;
-      ctx.textAlign = "left";
+    for (const rawLine of editor.value.split("\n")) {
+      const rendered = wrapOn ? wrapCanvasLine(ctx, rawLine, maxTextW) : [rawLine];
       for (const line of rendered) {
         if (line) ctx.fillText(line, padL, padT + row * lineH + yOffset);
         row++;
@@ -1771,6 +1644,5 @@
   }
 
   applyWrap(activeWrap());
-  applyLineNumbers(activeLineNumbers());
   init();
 })();

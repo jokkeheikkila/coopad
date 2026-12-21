@@ -267,19 +267,4 @@ async function makeKey() {
   assert.equal(merged, "🪀");
 }
 
-// 9. Line numbers default-off toolbar placement, browser persistence, and conditional left gutter.
-{
-  const indexHtml = fs.readFileSync(new URL("../static/index.html", import.meta.url), "utf8");
-  const styleCss = fs.readFileSync(new URL("../static/style.css", import.meta.url), "utf8");
-  const wrapIdx = indexHtml.indexOf('id="wrap-btn"');
-  const linesIdx = indexHtml.indexOf('id="lines-btn"');
-  assert.ok(wrapIdx > 0 && linesIdx > wrapIdx, "lines-btn should appear after wrap-btn");
-  assert.match(indexHtml, /id="lines-btn"[^>]*aria-pressed="false"/);
-  assert.match(appJs, /localStorage\.setItem\(WRAP_KEY/);
-  assert.match(appJs, /localStorage\.setItem\(LINES_KEY/);
-  assert.match(appJs, /addEventListener\("storage"/);
-  assert.match(styleCss, /--editor-pad-l:\s*32px;/);
-  assert.match(styleCss, /#doc-surface\.show-lines\s*\{\s*--editor-pad-l:\s*48px;\s*\}/);
-}
-
 console.log("All frontend tests passed!");
