@@ -220,7 +220,15 @@
   function createDiagramController(opts) {
     const { stage, docSurface, editor, drawSvg, drawWorld, drawBar, drawToolsEl, drawBtn, randomId, isLocked, getDrawing, onMutated, onLayoutChange } = opts;
 
-    let drawOpen = false;
+    const DRAW_OPEN_KEY = "coopad-draw-open";
+    function loadDrawOpen() {
+      try { return localStorage.getItem(DRAW_OPEN_KEY) === "on"; } catch (_) { return false; }
+    }
+    function saveDrawOpen(on) {
+      try { localStorage.setItem(DRAW_OPEN_KEY, on ? "on" : "off"); } catch (_) {}
+    }
+
+    let drawOpen = loadDrawOpen();
     let drawTool = null;
     let drawColor = "default";
     let colorPickerTool = null;
@@ -613,6 +621,7 @@
         exitDrawMode();
       } else {
         drawOpen = true;
+        saveDrawOpen(true);
         if (!drawTool) drawTool = "pen";
         editor.blur();
         render();
@@ -630,6 +639,7 @@
     function exitDrawMode() {
       if (!drawOpen && !drawTool && !selectedStrokeId && !colorPickerTool) return;
       drawOpen = false;
+      saveDrawOpen(false);
       drawTool = null;
       colorPickerTool = null;
       selectedStrokeId = null;
@@ -640,12 +650,9 @@
       cancelActiveAction();
       undoStack.length = 0;
       pendingDrawRender = false;
-      if (drawOpen || drawTool || selectedStrokeId || colorPickerTool) {
-        drawOpen = false;
-        drawTool = null;
-        colorPickerTool = null;
-        selectedStrokeId = null;
-      }
+      drawTool = null;
+      colorPickerTool = null;
+      selectedStrokeId = null;
       render();
     }
 
@@ -833,6 +840,7 @@
     });
 
     initToolbar();
+    renderToolbar();
     drawBtn.addEventListener("click", toggleDrawMode);
 
     return { render, toggleDrawMode, pauseDrawingForText, exitDrawMode, cancelActiveAction, resetSession, handleKeydown };
