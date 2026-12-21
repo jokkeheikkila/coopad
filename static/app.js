@@ -17,8 +17,8 @@
   const MSG_ERROR = 0x04;
   const MSG_CONFLICT = 0x05;
   const DEBOUNCE_MS = 60;
-  const HIGHLIGHT_HOLD_MS = 7000;
-  const HIGHLIGHT_FADE_MS = 2000;
+  const HIGHLIGHT_HOLD_MS = 3000;
+  const HIGHLIGHT_FADE_MS = 1000;
   const HIGHLIGHT_TICK_MS = 100;
   const MIN_PASSPHRASE_LEN = 20;
   const LOCK_KDF = "pbkdf2-sha256";
