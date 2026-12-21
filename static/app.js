@@ -63,8 +63,8 @@
   const lockActionsUnlock = document.getElementById("lock-actions-unlock");
   const lockUnlockBtn = document.getElementById("lock-unlock-btn");
   const lockActionsManage = document.getElementById("lock-actions-manage");
+  const lockManageCancelBtn = document.getElementById("lock-manage-cancel-btn");
   const lockRemoveBtn = document.getElementById("lock-remove-btn");
-  const lockNowBtn = document.getElementById("lock-now-btn");
   const drawBtn = document.getElementById("draw-btn");
   const themeBtn = document.getElementById("theme-btn");
   const themeColorMeta = document.getElementById("theme-color");
@@ -1852,18 +1852,19 @@
 
     if (isSet) {
       lockTitle.textContent = "Lock pad with passphrase";
-      lockDesc.textContent = "";
+      lockDesc.textContent = "Protect this pad with a separate passphrase.";
       lockPassInput.placeholder = "At least " + MIN_PASSPHRASE_LEN + " characters";
       lockSubmitBtn.textContent = "Lock pad";
     } else if (isUnlock) {
       lockTitle.textContent = "Passphrase required";
       lockDesc.textContent =
-        "This pad is locked with a passphrase. Enter it below to decrypt.";
+        "This pad is locked with a passphrase. Enter it below to unlock.";
       lockPassInput.placeholder = "Enter passphrase";
       lockUnlockBtn.textContent = "Unlock";
     } else {
       lockTitle.textContent = "Pad is locked";
-      lockDesc.textContent = "This pad is encrypted with a separate passphrase.";
+      lockDesc.textContent =
+        "This pad is locked with a passphrase. Do you want to remove it?";
     }
 
     updateLockFormState();
@@ -1882,6 +1883,9 @@
     if (!awaitingPassphrase && !lockBusy) lockDialog.close();
   });
   lockCancelBtn.addEventListener("click", () => {
+    if (!lockBusy) lockDialog.close();
+  });
+  lockManageCancelBtn.addEventListener("click", () => {
     if (!lockBusy) lockDialog.close();
   });
   lockDialog.addEventListener("cancel", (e) => {
@@ -1993,21 +1997,6 @@
     updateLockBtn();
     lockDialog.close();
     scheduleSave(true);
-  });
-
-  lockNowBtn.addEventListener("click", async () => {
-    if (!lockState || lockBusy) return;
-    if (hasUnsyncedChanges() || dirty) {
-      await flushSave();
-    }
-    if (!lastLockedEnv) {
-      await encryptPayload(editor.value, drawing, lockState);
-    }
-    const env = lastLockedEnv;
-    lockDialog.close();
-    if (env) {
-      enterPassphraseLockView(serverVersion, Number(peersEl.textContent) || 1, env);
-    }
   });
 
   aboutBtn.addEventListener("click", () => aboutDialog.showModal());
