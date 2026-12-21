@@ -8,10 +8,14 @@
   const MSG_CONFLICT = 0x05;
   const DEBOUNCE_MS = 120;
   const DESKTOP_BP = 768;
-  const MAX_PAD_TITLE_LEN = 60;
+  const MAX_PAD_TITLE_LEN = 50;
   const DEFAULT_DRAWER_W = 280;
-  const MIN_DRAWER_W = 248;
+  const MIN_DRAWER_W = 220;
+  const MAX_DRAWER_W = 700;
   const DRAWER_W_KEY = "coopad_pile_w";
+  const MIN_PASSPHRASE_LEN = 20;
+  const LOCK_KDF = "pbkdf2-sha256";
+  const LOCK_ITER = 600000;
 
   const enc = new TextEncoder();
   const dec = new TextDecoder();
@@ -99,6 +103,30 @@
     };
   }
 
+  function reorderPads(pads, fromId, toId, after) {
+    if (!Array.isArray(pads) || !fromId || !toId || fromId === toId) return null;
+    const fromIdx = pads.findIndex((p) => p.id === fromId);
+    const toIdx = pads.findIndex((p) => p.id === toId);
+    if (fromIdx === -1 || toIdx === -1) return null;
+    const next = pads.slice();
+    const [moved] = next.splice(fromIdx, 1);
+    let insertIdx = next.findIndex((p) => p.id === toId);
+    if (insertIdx === -1) return null;
+    if (after) insertIdx += 1;
+    if (insertIdx === fromIdx) return null;
+    next.splice(insertIdx, 0, moved);
+    return next;
+  }
+
+  function filterPads(pads, query) {
+    const q = typeof query === "string" ? query.trim().toLowerCase() : "";
+    if (!q) return pads;
+    return pads.filter((item) => {
+      const label = (item.t || item.id.slice(0, 10)).toLowerCase();
+      return label.includes(q) || item.id.toLowerCase().includes(q);
+    });
+  }
+
   function mergePileThreeWay(base, local, remote) {
     const b = sanitizePile(base);
     const l = sanitizePile(local);
@@ -106,16 +134,45 @@
 
     const baseMap = new Map(b.pads.map((p) => [p.id, p]));
     const localMap = new Map(l.pads.map((p) => [p.id, p]));
+    const remoteMap = new Map(r.pads.map((p) => [p.id, p]));
+
+    const surviving = new Set();
+    for (const bp of b.pads) {
+      if (localMap.has(bp.id) && remoteMap.has(bp.id)) {
+        surviving.add(bp.id);
+      }
+    }
+    const baseOrder = b.pads.filter((p) => surviving.has(p.id)).map((p) => p.id);
+    const localOrder = l.pads.filter((p) => surviving.has(p.id)).map((p) => p.id);
+    const remoteOrder = r.pads.filter((p) => surviving.has(p.id)).map((p) => p.id);
+    const localReordered = localOrder.some((id, i) => id !== baseOrder[i]);
+    const remoteReordered = remoteOrder.some((id, i) => id !== baseOrder[i]);
+
+    const mergeItem = (id) => {
+      const bp = baseMap.get(id);
+      const lp = localMap.get(id);
+      const rp = remoteMap.get(id);
+      const t = lp && (!bp || lp.t !== bp.t) ? lp.t : rp.t;
+      return { id: rp.id, k: rp.k, t };
+    };
+
     const merged = [];
     const seen = new Set();
 
+    if (localReordered && !remoteReordered) {
+      for (const id of localOrder) {
+        merged.push(mergeItem(id));
+        seen.add(id);
+      }
+    }
+
     for (const rp of r.pads) {
+      if (seen.has(rp.id)) continue;
       const bp = baseMap.get(rp.id);
       const lp = localMap.get(rp.id);
       // If it existed in base and was removed locally, honor the local deletion.
       if (bp && !lp) continue;
-      const t = lp && (!bp || lp.t !== bp.t) ? lp.t : rp.t;
-      merged.push({ id: rp.id, k: rp.k, t });
+      merged.push(mergeItem(rp.id));
       seen.add(rp.id);
     }
 
@@ -131,11 +188,67 @@
     return { pads: merged };
   }
 
-  async function encryptPilePayload(pile, key, pileId) {
+  async function derivePassphraseKey(passphrase, saltBytes, iter) {
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(passphrase),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+    return crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: saltBytes, iterations: iter, hash: "SHA-256" },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+
+  function extractLockMeta(obj) {
+    const m = obj && obj.lock && typeof obj.lock === "object" ? obj.lock : null;
+    if (
+      m &&
+      m.kdf === LOCK_KDF &&
+      typeof m.salt === "string" &&
+      typeof m.iv === "string" &&
+      typeof m.ct === "string" &&
+      Number.isInteger(m.iter) &&
+      m.iter >= 100000 &&
+      m.iter <= 5000000
+    ) {
+      return m;
+    }
+    return null;
+  }
+
+  async function encryptPilePayload(pile, key, pileId, activeLock = null) {
     const iv = new Uint8Array(12);
     crypto.getRandomValues(iv);
     const clean = sanitizePile(pile);
-    const payload = enc.encode(JSON.stringify({ pads: clean.pads }));
+    const body = { pads: clean.pads };
+    let env = body;
+    if (activeLock && activeLock.key && activeLock.saltB64) {
+      const innerIv = new Uint8Array(12);
+      crypto.getRandomValues(innerIv);
+      const innerCt = new Uint8Array(
+        await crypto.subtle.encrypt(
+          { name: "AES-GCM", iv: innerIv, additionalData: enc.encode("pile-lock|" + pileId) },
+          activeLock.key,
+          enc.encode(JSON.stringify(body))
+        )
+      );
+      env = {
+        lock: {
+          kdf: LOCK_KDF,
+          iter: activeLock.iter,
+          salt: activeLock.saltB64,
+          iv: toB64Url(innerIv),
+          ct: toB64Url(innerCt),
+        },
+      };
+    }
+    const payload = enc.encode(JSON.stringify(env));
     const ct = new Uint8Array(
       await crypto.subtle.encrypt(
         { name: "AES-GCM", iv, additionalData: enc.encode("pile|" + pileId) },
@@ -149,7 +262,21 @@
     return out;
   }
 
-  async function decryptPilePayload(bytes, key, pileId) {
+  async function decryptLockedPileEnvelope(lockMeta, passKey, pileId) {
+    const innerIv = fromB64Url(lockMeta.iv);
+    const innerCt = fromB64Url(lockMeta.ct);
+    if (innerIv.length !== 12 || innerCt.length < 16) {
+      throw new Error("invalid locked envelope");
+    }
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: innerIv, additionalData: enc.encode("pile-lock|" + pileId) },
+      passKey,
+      innerCt
+    );
+    return sanitizePile(JSON.parse(dec.decode(plain)));
+  }
+
+  async function decryptPilePayload(bytes, key, pileId, activeLock = null) {
     if (!bytes || bytes.length === 0) {
       return { pads: [] };
     }
@@ -163,14 +290,36 @@
       key,
       ct
     );
-    return sanitizePile(JSON.parse(dec.decode(plain)));
+    const parsed = JSON.parse(dec.decode(plain));
+    const lockMeta = extractLockMeta(parsed);
+    if (lockMeta) {
+      if (
+        activeLock &&
+        activeLock.key &&
+        activeLock.saltB64 === lockMeta.salt &&
+        activeLock.iter === lockMeta.iter
+      ) {
+        try {
+          const decInner = await decryptLockedPileEnvelope(lockMeta, activeLock.key, pileId);
+          return { pads: decInner.pads, lockMeta };
+        } catch (_) {
+          // Passphrase mismatch; fall through to request passphrase.
+        }
+      }
+      return { lockedEnvelope: lockMeta };
+    }
+    return sanitizePile(parsed);
   }
 
   const exportsObj = {
     parseCoopadUrl,
     sanitizePile,
+    reorderPads,
+    filterPads,
     mergePileThreeWay,
+    derivePassphraseKey,
     encryptPilePayload,
+    decryptLockedPileEnvelope,
     decryptPilePayload,
   };
   if (typeof globalThis !== "undefined") {
@@ -185,6 +334,7 @@
 
   const editorApi = window.CoopadEditor;
   const banner = document.getElementById("banner");
+  document.title = "coopad/pile";
 
   let pileId = "";
   let pileKey = null;
@@ -196,6 +346,13 @@
   let pileInFlight = false;
   let pileInFlightSnap = null;
   let pileInFlightJson = null;
+  let pileInFlightLockSalt = "";
+  let pileLockState = null;
+  let pileLastSyncedLockSalt = "";
+  let pileAwaitingPassphrase = false;
+  let pilePendingLockedFrame = null;
+  let pileLockDialogMode = "set";
+  let pileLockBusy = false;
   let pileVersion = 0;
   let pileSaveTimer = null;
   let pileReconnectTimer = null;
@@ -208,27 +365,42 @@
   let lastSyncedPileJson = pileDataJson;
   let activePadId = "";
   let editingPadId = "";
+  let searchQuery = "";
+  let draggedPadId = "";
   let lastRemoved = null;
   let undoTimer = null;
 
+  // Build mobile open-drawer pill (visible only on narrow screens when viewing a pad)
+  const mobileOpenBtn = document.createElement("button");
+  mobileOpenBtn.type = "button";
+  mobileOpenBtn.id = "pile-mobile-open-btn";
+  mobileOpenBtn.title = "Show pile";
+  mobileOpenBtn.setAttribute("aria-label", "Show pile");
+  mobileOpenBtn.innerHTML =
+    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.6 18.5H3.2A1.2 1.2 0 0 1 2 17.3V2.7A1.2 1.2 0 0 1 3.2 1.5H11l1.7 1.7"/><g transform="translate(8.5 4.2) rotate(16 6.5 8.5)"><path d="M1.2 0h7.6L13 4.2v11.6a1.2 1.2 0 0 1-1.2 1.2H1.2A1.2 1.2 0 0 1 0 15.8V1.2A1.2 1.2 0 0 1 1.2 0z"/><polyline points="8.8 0 8.8 4.2 13 4.2"/></g></svg>' +
+    '<span id="pile-mobile-count">0</span>';
+
   // Build drawer DOM
-  const backdropEl = document.createElement("div");
-  backdropEl.id = "pile-backdrop";
-
-  const togglePill = document.createElement("button");
-  togglePill.type = "button";
-  togglePill.id = "pile-toggle-pill";
-  togglePill.title = "Open pile drawer";
-  togglePill.setAttribute("aria-label", "Open pile drawer");
-  togglePill.innerHTML =
-    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>' +
-    '<span id="pile-toggle-count">0</span>';
-
   const drawer = document.createElement("aside");
   drawer.id = "pile-drawer";
   drawer.setAttribute("aria-label", "Pile pads");
   drawer.innerHTML =
     '<div id="pile-resize-handle" class="pile-resize-handle" aria-hidden="true"></div>' +
+    '<div class="pile-top">' +
+      '<div class="pile-search-wrap">' +
+        '<svg class="pile-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>' +
+        '<input type="text" id="pile-search-input" autocomplete="off" spellcheck="false" placeholder="Search pads..." aria-label="Search pads">' +
+        '<button type="button" id="pile-search-clear" class="pile-search-clear" title="Clear search" aria-label="Clear search" hidden>&times;</button>' +
+      '</div>' +
+      '<div class="pile-top-actions" role="toolbar" aria-label="Add pads">' +
+        '<button type="button" class="bar-btn" id="pile-new-pad-btn" title="New pad in pile" aria-label="New pad in pile">' +
+          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>' +
+        '</button>' +
+        '<button type="button" class="bar-btn" id="pile-add-url-btn" title="Add existing pad URL" aria-label="Add existing pad URL" aria-pressed="false">' +
+          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>' +
+        '</button>' +
+      '</div>' +
+    '</div>' +
     '<div id="pile-status" class="pile-status" aria-live="polite" hidden></div>' +
     '<form id="pile-add-form" class="pile-add-form" hidden>' +
       '<input type="text" id="pile-add-input" autocomplete="off" spellcheck="false" placeholder="Paste coopad URL..." aria-label="Paste coopad URL">' +
@@ -244,31 +416,68 @@
     '</div>' +
     '<div class="pile-foot">' +
       '<div id="pile-bar" role="toolbar" aria-label="Pile tools">' +
-        '<button type="button" class="bar-btn" id="pile-new-pad-btn" title="New pad in pile" aria-label="New pad in pile">' +
-          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>' +
-        '</button>' +
-        '<button type="button" class="bar-btn" id="pile-add-url-btn" title="Add existing pad URL" aria-label="Add existing pad URL" aria-pressed="false">' +
-          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>' +
+        '<button type="button" class="bar-btn" id="pile-lock-btn" title="Lock pile with passphrase" aria-label="Lock pile with passphrase" aria-pressed="false">' +
+          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>' +
         '</button>' +
         '<button type="button" class="bar-btn" id="pile-copy-btn" title="Copy pile share link" aria-label="Copy pile share link">' +
           '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>' +
         '</button>' +
         '<button type="button" class="bar-btn" id="pile-new-pile-btn" title="Open a new empty pile" aria-label="Open a new empty pile">' +
-          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="10 3 2 7 10 11 18 7 10 3"/><polyline points="2 11.5 10 15.5 18 11.5"/><polyline points="2 16 10 20 13 18.5"/><line x1="18" y1="15" x2="18" y2="21"/><line x1="15" y1="18" x2="21" y2="18"/></svg>' +
-        '</button>' +
-        '<span class="sep">·</span>' +
-        '<button type="button" class="bar-btn" id="pile-close-btn" title="Collapse pile drawer" aria-label="Collapse pile drawer">' +
-          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>' +
+          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.6 18.5H3.2A1.2 1.2 0 0 1 2 17.3V2.7A1.2 1.2 0 0 1 3.2 1.5H11l1.7 1.7"/><g transform="translate(8.5 4.2) rotate(16 6.5 8.5)"><path d="M1.2 0h7.6L13 4.2v11.6a1.2 1.2 0 0 1-1.2 1.2H1.2A1.2 1.2 0 0 1 0 15.8V1.2A1.2 1.2 0 0 1 1.2 0z"/><polyline points="8.8 0 8.8 4.2 13 4.2"/><line x1="6.5" y1="8.7" x2="6.5" y2="13.3"/><line x1="4.2" y1="11" x2="8.8" y2="11"/></g></svg>' +
         '</button>' +
       '</div>' +
     '</div>';
 
-  document.body.appendChild(backdropEl);
-  document.body.appendChild(togglePill);
-  document.body.appendChild(drawer);
+  const pileLockDialog = document.createElement("dialog");
+  pileLockDialog.id = "pile-lock-dialog";
+  pileLockDialog.setAttribute("aria-labelledby", "pile-lock-title");
+  pileLockDialog.innerHTML =
+    '<div class="dlg-inner">' +
+      '<div class="dlg-head">' +
+        '<h2 id="pile-lock-title">Lock pile</h2>' +
+        '<button type="button" class="dlg-close" id="pile-lock-close" aria-label="Close">&times;</button>' +
+      '</div>' +
+      '<p id="pile-lock-desc"></p>' +
+      '<form id="pile-lock-form" novalidate>' +
+        '<div class="lock-field" id="pile-lock-pass-wrap">' +
+          '<label for="pile-lock-pass" id="pile-lock-pass-label">Passphrase</label>' +
+          '<div class="lock-input-row">' +
+            '<input type="password" id="pile-lock-pass" autocomplete="off" spellcheck="false" placeholder="Enter at least 20 characters">' +
+            '<button type="button" class="bar-btn lock-eye" id="pile-lock-eye" title="Show passphrase" aria-label="Show passphrase" aria-pressed="false">' +
+              '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>' +
+            '</button>' +
+          '</div>' +
+          '<div class="lock-hint" id="pile-lock-count"></div>' +
+        '</div>' +
+        '<div class="lock-field" id="pile-lock-confirm-wrap">' +
+          '<label for="pile-lock-confirm">Confirm passphrase</label>' +
+          '<input type="password" id="pile-lock-confirm" autocomplete="off" spellcheck="false" placeholder="Re-enter passphrase">' +
+        '</div>' +
+        '<p class="lock-err" id="pile-lock-err" role="alert"></p>' +
+        '<div class="lock-actions" id="pile-lock-actions-set">' +
+          '<button type="button" class="dlg-btn" id="pile-lock-cancel-btn">Cancel</button>' +
+          '<button type="submit" class="dlg-btn primary" id="pile-lock-submit-btn">Lock pile</button>' +
+        '</div>' +
+        '<div class="lock-actions" id="pile-lock-actions-unlock" hidden>' +
+          '<button type="submit" class="dlg-btn primary" id="pile-lock-unlock-btn">Unlock</button>' +
+        '</div>' +
+        '<div class="lock-actions" id="pile-lock-actions-manage" hidden>' +
+          '<button type="button" class="dlg-btn" id="pile-lock-manage-cancel-btn">Cancel</button>' +
+          '<button type="button" class="dlg-btn danger" id="pile-lock-remove-btn">Remove passphrase</button>' +
+        '</div>' +
+      '</form>' +
+    '</div>';
 
-  const toggleCountEl = document.getElementById("pile-toggle-count");
+  const dockEl = document.getElementById("dock");
+  if (dockEl) dockEl.insertBefore(mobileOpenBtn, dockEl.firstChild);
+  else document.body.appendChild(mobileOpenBtn);
+  document.body.appendChild(drawer);
+  document.body.appendChild(pileLockDialog);
+
+  const mobileCountEl = document.getElementById("pile-mobile-count");
   const resizeHandle = document.getElementById("pile-resize-handle");
+  const searchInput = document.getElementById("pile-search-input");
+  const searchClearBtn = document.getElementById("pile-search-clear");
   const pileStatusEl = document.getElementById("pile-status");
   const addForm = document.getElementById("pile-add-form");
   const addInput = document.getElementById("pile-add-input");
@@ -280,19 +489,264 @@
   const pileBarEl = document.getElementById("pile-bar");
   const newPadBtn = document.getElementById("pile-new-pad-btn");
   const addUrlBtn = document.getElementById("pile-add-url-btn");
+  const pileLockBtn = document.getElementById("pile-lock-btn");
   const copyPileBtn = document.getElementById("pile-copy-btn");
   const newPileBtn = document.getElementById("pile-new-pile-btn");
-  const closeDrawerBtn = document.getElementById("pile-close-btn");
+
+  const pileLockTitle = document.getElementById("pile-lock-title");
+  const pileLockClose = document.getElementById("pile-lock-close");
+  const pileLockDesc = document.getElementById("pile-lock-desc");
+  const pileLockForm = document.getElementById("pile-lock-form");
+  const pileLockPassWrap = document.getElementById("pile-lock-pass-wrap");
+  const pileLockPassInput = document.getElementById("pile-lock-pass");
+  const pileLockEyeBtn = document.getElementById("pile-lock-eye");
+  const pileLockCountEl = document.getElementById("pile-lock-count");
+  const pileLockConfirmWrap = document.getElementById("pile-lock-confirm-wrap");
+  const pileLockConfirmInput = document.getElementById("pile-lock-confirm");
+  const pileLockErrEl = document.getElementById("pile-lock-err");
+  const pileLockActionsSet = document.getElementById("pile-lock-actions-set");
+  const pileLockCancelBtn = document.getElementById("pile-lock-cancel-btn");
+  const pileLockSubmitBtn = document.getElementById("pile-lock-submit-btn");
+  const pileLockActionsUnlock = document.getElementById("pile-lock-actions-unlock");
+  const pileLockUnlockBtn = document.getElementById("pile-lock-unlock-btn");
+  const pileLockActionsManage = document.getElementById("pile-lock-actions-manage");
+  const pileLockManageCancelBtn = document.getElementById("pile-lock-manage-cancel-btn");
+  const pileLockRemoveBtn = document.getElementById("pile-lock-remove-btn");
 
   const PILE_COPY_ICON = copyPileBtn.innerHTML;
+  const UNLOCK_ICON =
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>';
+  const LOCK_ICON =
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+  const EYE_ICON = pileLockEyeBtn.innerHTML;
+  const EYE_OFF_ICON =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
   const CHECK_ICON =
     '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+  const GRIP_ICON =
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.8"/><circle cx="15" cy="6" r="1.8"/><circle cx="9" cy="12" r="1.8"/><circle cx="15" cy="12" r="1.8"/><circle cx="9" cy="18" r="1.8"/><circle cx="15" cy="18" r="1.8"/></svg>';
   const EDIT_ICON =
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
   const DEL_ICON =
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
 
   let copyPileTimer = null;
+
+  function isPileBlocked() {
+    return pileLocked || pileAwaitingPassphrase;
+  }
+
+  function currentPileLockSalt() {
+    return pileLockState ? pileLockState.saltB64 : "";
+  }
+
+  function updatePileLockBtn() {
+    const isProtected = Boolean(pileLockState || pileAwaitingPassphrase);
+    pileLockBtn.innerHTML = isProtected ? LOCK_ICON : UNLOCK_ICON;
+    pileLockBtn.classList.toggle("active", isProtected);
+    pileLockBtn.setAttribute("aria-pressed", String(isProtected));
+    const label = pileAwaitingPassphrase
+      ? "Pile is locked — enter passphrase"
+      : pileLockState
+      ? "Pile is locked with passphrase"
+      : "Lock pile with passphrase";
+    pileLockBtn.title = label;
+    pileLockBtn.setAttribute("aria-label", label);
+  }
+
+  function setPilePassVisibility(show) {
+    const type = show ? "text" : "password";
+    pileLockPassInput.type = type;
+    pileLockConfirmInput.type = type;
+    pileLockEyeBtn.innerHTML = show ? EYE_OFF_ICON : EYE_ICON;
+    pileLockEyeBtn.setAttribute("aria-pressed", String(show));
+    pileLockEyeBtn.title = show ? "Hide passphrase" : "Show passphrase";
+    pileLockEyeBtn.setAttribute("aria-label", pileLockEyeBtn.title);
+  }
+
+  function updatePileLockFormState() {
+    if (pileLockDialogMode === "set") {
+      const len = pileLockPassInput.value.length;
+      const okLen = len >= MIN_PASSPHRASE_LEN;
+      pileLockCountEl.textContent = okLen
+        ? len + " characters (ready)"
+        : len + " / " + MIN_PASSPHRASE_LEN + " characters minimum";
+      pileLockCountEl.classList.toggle("ok", okLen);
+      const matches = pileLockPassInput.value === pileLockConfirmInput.value;
+      pileLockSubmitBtn.disabled = pileLockBusy || !okLen || !matches;
+      if (pileLockConfirmInput.value.length > 0 && !matches) {
+        pileLockErrEl.textContent = "Passphrases do not match.";
+      } else if (pileLockErrEl.textContent === "Passphrases do not match.") {
+        pileLockErrEl.textContent = "";
+      }
+    } else if (pileLockDialogMode === "unlock") {
+      pileLockUnlockBtn.disabled = pileLockBusy || pileLockPassInput.value.length === 0;
+    }
+  }
+
+  function openPileLockDialog(mode) {
+    pileLockDialogMode = mode;
+    pileLockBusy = false;
+    pileLockErrEl.textContent = "";
+    pileLockPassInput.value = "";
+    pileLockConfirmInput.value = "";
+    setPilePassVisibility(false);
+
+    const isSet = mode === "set";
+    const isUnlock = mode === "unlock";
+    const isManage = mode === "manage";
+
+    pileLockClose.hidden = isUnlock;
+    pileLockDialog.setAttribute("closedby", isUnlock ? "none" : "closerequest");
+    pileLockPassWrap.hidden = isManage;
+    pileLockConfirmWrap.hidden = !isSet;
+    pileLockCountEl.hidden = !isSet;
+    pileLockActionsSet.hidden = !isSet;
+    pileLockActionsUnlock.hidden = !isUnlock;
+    pileLockActionsManage.hidden = !isManage;
+
+    if (isSet) {
+      pileLockTitle.textContent = "Lock pile with passphrase";
+      pileLockDesc.textContent =
+        "Already protected by its private URL — add a passphrase for an extra layer of security.";
+      pileLockPassInput.placeholder = "At least " + MIN_PASSPHRASE_LEN + " characters";
+      pileLockSubmitBtn.textContent = "Lock pile";
+    } else if (isUnlock) {
+      pileLockTitle.textContent = "Passphrase required";
+      pileLockDesc.textContent =
+        "This pile is locked with a passphrase. Enter it below to unlock.";
+      pileLockPassInput.placeholder = "Enter passphrase";
+      pileLockUnlockBtn.textContent = "Unlock";
+    } else {
+      pileLockTitle.textContent = "Pile is locked";
+      pileLockDesc.textContent =
+        "This pile is locked with a passphrase. Do you want to remove it?";
+    }
+
+    updatePileLockFormState();
+    if (!pileLockDialog.open) pileLockDialog.showModal();
+    if (!isManage) pileLockPassInput.focus();
+  }
+
+  pileLockBtn.addEventListener("click", () => {
+    if (pileLocked) return;
+    pileLockBtn.blur();
+    if (pileAwaitingPassphrase) openPileLockDialog("unlock");
+    else if (pileLockState) openPileLockDialog("manage");
+    else openPileLockDialog("set");
+  });
+  pileLockClose.addEventListener("click", () => {
+    if (!pileAwaitingPassphrase && !pileLockBusy) pileLockDialog.close();
+  });
+  pileLockCancelBtn.addEventListener("click", () => {
+    if (!pileLockBusy) pileLockDialog.close();
+  });
+  pileLockManageCancelBtn.addEventListener("click", () => {
+    if (!pileLockBusy) pileLockDialog.close();
+  });
+  pileLockDialog.addEventListener("cancel", (e) => {
+    if (pileAwaitingPassphrase || pileLockBusy) e.preventDefault();
+  });
+  pileLockDialog.addEventListener("close", () => {
+    if (pileAwaitingPassphrase && !pileLockDialog.open) {
+      pileLockDialog.showModal();
+      pileLockPassInput.focus();
+    }
+  });
+  let pileLockBackdropDown = false;
+  pileLockDialog.addEventListener("pointerdown", (e) => {
+    pileLockBackdropDown = e.target === pileLockDialog;
+  });
+  pileLockDialog.addEventListener("click", (e) => {
+    if (pileLockBackdropDown && e.target === pileLockDialog && !pileAwaitingPassphrase && !pileLockBusy) {
+      pileLockDialog.close();
+    }
+    pileLockBackdropDown = false;
+  });
+  pileLockEyeBtn.addEventListener("click", () => {
+    setPilePassVisibility(pileLockPassInput.type === "password");
+  });
+  pileLockPassInput.addEventListener("input", updatePileLockFormState);
+  pileLockConfirmInput.addEventListener("input", updatePileLockFormState);
+
+  pileLockForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (pileLockBusy) return;
+
+    if (pileLockDialogMode === "set") {
+      const pass = pileLockPassInput.value;
+      if (pass.length < MIN_PASSPHRASE_LEN) {
+        pileLockErrEl.textContent = "Passphrase must be at least " + MIN_PASSPHRASE_LEN + " characters.";
+        return;
+      }
+      if (pass !== pileLockConfirmInput.value) {
+        pileLockErrEl.textContent = "Passphrases do not match.";
+        return;
+      }
+      pileLockBusy = true;
+      pileLockErrEl.textContent = "";
+      pileLockSubmitBtn.textContent = "Locking...";
+      updatePileLockFormState();
+      try {
+        const saltBytes = new Uint8Array(16);
+        crypto.getRandomValues(saltBytes);
+        const key = await derivePassphraseKey(pass, saltBytes, LOCK_ITER);
+        pileLockState = { key, saltB64: toB64Url(saltBytes), iter: LOCK_ITER };
+        pileLockPassInput.value = "";
+        pileLockConfirmInput.value = "";
+        updatePileLockBtn();
+        pileLockDialog.close();
+        schedulePileSave(true);
+      } catch (err) {
+        pileLockErrEl.textContent = "Could not derive key: " + err.message;
+      } finally {
+        pileLockBusy = false;
+        pileLockSubmitBtn.textContent = "Lock pile";
+        updatePileLockFormState();
+      }
+    } else if (pileLockDialogMode === "unlock") {
+      const pass = pileLockPassInput.value;
+      if (!pass || !pilePendingLockedFrame) return;
+      pileLockBusy = true;
+      pileLockErrEl.textContent = "";
+      pileLockUnlockBtn.textContent = "Unlocking...";
+      updatePileLockFormState();
+      try {
+        const env = pilePendingLockedFrame.env;
+        const saltBytes = fromB64Url(env.salt);
+        const key = await derivePassphraseKey(pass, saltBytes, env.iter);
+        const decInner = await decryptLockedPileEnvelope(env, key, pileId);
+        pileLockState = { key, saltB64: env.salt, iter: env.iter };
+        pileLastSyncedLockSalt = env.salt;
+        pileAwaitingPassphrase = false;
+        pilePendingLockedFrame = null;
+        pileLockPassInput.value = "";
+        pileData = clonePile(decInner);
+        pileDataJson = JSON.stringify(pileData);
+        lastSyncedPile = clonePile(decInner);
+        lastSyncedPileJson = pileDataJson;
+        updatePileLockBtn();
+        pileLockDialog.close();
+        renderPileList();
+        editorApi.closePad("No pad selected. Select a pad from the pile drawer or create a new one.");
+      } catch (_) {
+        pileLockErrEl.textContent = "Incorrect passphrase.";
+        pileLockPassInput.select();
+      } finally {
+        pileLockBusy = false;
+        pileLockUnlockBtn.textContent = "Unlock";
+        updatePileLockFormState();
+      }
+    }
+  });
+
+  pileLockRemoveBtn.addEventListener("click", () => {
+    if (!pileLockState || pileLockBusy) return;
+    pileLockState = null;
+    updatePileLockBtn();
+    pileLockDialog.close();
+    schedulePileSave(true);
+  });
 
   function showBanner(msg) {
     if (!banner) return;
@@ -307,7 +761,7 @@
 
   function clampDrawerWidth(w) {
     const minW = minDrawerWidth();
-    const maxW = Math.max(minW, Math.floor(window.innerWidth * 0.5));
+    const maxW = Math.max(minW, Math.min(MAX_DRAWER_W, Math.floor(window.innerWidth * 0.5)));
     return Math.round(Math.max(minW, Math.min(maxW, w)));
   }
 
@@ -376,38 +830,91 @@
     applyDrawerWidth(DEFAULT_DRAWER_W, true);
   });
 
-  function setDrawerOpen(open) {
-    document.body.classList.toggle("pile-drawer-open", open);
-    drawer.setAttribute("aria-hidden", String(!open));
+  function setMobileDrawerOpen(open) {
+    document.body.classList.toggle("pile-mobile-drawer", open);
     if (editorApi.syncLayout) editorApi.syncLayout();
   }
 
-  setDrawerOpen(window.innerWidth >= DESKTOP_BP);
+  setMobileDrawerOpen(true);
 
-  togglePill.addEventListener("click", () => setDrawerOpen(true));
-  closeDrawerBtn.addEventListener("click", () => setDrawerOpen(false));
-  backdropEl.addEventListener("click", () => setDrawerOpen(false));
+  mobileOpenBtn.addEventListener("click", () => setMobileDrawerOpen(true));
+
+  editorApi.onUnlockCancel = () => {
+    selectSeq++;
+    activePadId = "";
+    if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(true);
+    renderPileList();
+  };
+
+  if (editorApi.syncLayout) editorApi.syncLayout();
+
+  function setSearchQuery(raw) {
+    searchInput.value = raw;
+    searchQuery = raw.trim().toLowerCase();
+    searchClearBtn.hidden = !raw;
+    renderPileList();
+  }
+
+  searchInput.addEventListener("input", () => {
+    searchQuery = searchInput.value.trim().toLowerCase();
+    searchClearBtn.hidden = !searchInput.value;
+    renderPileList();
+  });
+  searchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && searchInput.value) {
+      e.preventDefault();
+      setSearchQuery("");
+    }
+  });
+  searchClearBtn.addEventListener("click", () => {
+    setSearchQuery("");
+    searchInput.focus();
+  });
+
+  function clearDropIndicators() {
+    for (const el of listEl.querySelectorAll(".pile-item.drop-before, .pile-item.drop-after, .pile-item.dragging")) {
+      el.classList.remove("drop-before", "drop-after", "dragging");
+    }
+  }
 
   function refreshPileJson() {
     pileDataJson = JSON.stringify(pileData);
   }
 
   function renderPileList() {
-    toggleCountEl.textContent = String(pileData.pads.length);
-
+    mobileCountEl.textContent = String(pileData.pads.length);
     listEl.innerHTML = "";
+    if (pileAwaitingPassphrase) {
+      const empty = document.createElement("div");
+      empty.className = "pile-empty";
+      empty.textContent = "Pile is locked — enter passphrase to unlock.";
+      listEl.appendChild(empty);
+      return;
+    }
     if (pileData.pads.length === 0) {
       const empty = document.createElement("div");
       empty.className = "pile-empty";
-      empty.textContent = "No pads yet. Click + to create one or paste an existing coopad URL.";
+      empty.textContent = "No pads yet. Create a new pad or paste an existing coopad URL.";
       listEl.appendChild(empty);
       return;
     }
 
-    for (const item of pileData.pads) {
+    const visiblePads = filterPads(pileData.pads, searchQuery);
+    if (visiblePads.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "pile-empty";
+      empty.textContent = "No matching pads.";
+      listEl.appendChild(empty);
+      return;
+    }
+
+    const canDrag = !searchQuery && !editingPadId && !isPileBlocked() && pileData.pads.length > 1;
+
+    for (const item of visiblePads) {
       const row = document.createElement("div");
       row.className = "pile-item" + (item.id === activePadId ? " active" : "");
       row.setAttribute("role", "listitem");
+      row.dataset.padId = item.id;
 
       if (editingPadId === item.id) {
         const input = document.createElement("input");
@@ -453,6 +960,60 @@
         continue;
       }
 
+      if (canDrag) {
+        row.draggable = true;
+        row.classList.add("draggable");
+        const grip = document.createElement("span");
+        grip.className = "pile-drag-handle";
+        grip.title = "Drag to reorder";
+        grip.setAttribute("aria-hidden", "true");
+        grip.innerHTML = GRIP_ICON;
+        row.appendChild(grip);
+
+        row.addEventListener("dragstart", (e) => {
+          draggedPadId = item.id;
+          row.classList.add("dragging");
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", item.id);
+          }
+        });
+        row.addEventListener("dragover", (e) => {
+          if (!draggedPadId || draggedPadId === item.id) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+          const rect = row.getBoundingClientRect();
+          const after = e.clientY >= rect.top + rect.height / 2;
+          for (const el of listEl.querySelectorAll(".pile-item.drop-before, .pile-item.drop-after")) {
+            if (el !== row) el.classList.remove("drop-before", "drop-after");
+          }
+          row.classList.toggle("drop-before", !after);
+          row.classList.toggle("drop-after", after);
+        });
+        row.addEventListener("dragleave", () => {
+          row.classList.remove("drop-before", "drop-after");
+        });
+        row.addEventListener("drop", (e) => {
+          e.preventDefault();
+          const fromId = draggedPadId || (e.dataTransfer ? e.dataTransfer.getData("text/plain") : "");
+          const rect = row.getBoundingClientRect();
+          const after = e.clientY >= rect.top + rect.height / 2;
+          draggedPadId = "";
+          clearDropIndicators();
+          const reordered = reorderPads(pileData.pads, fromId, item.id, after);
+          if (reordered) {
+            pileData.pads = reordered;
+            refreshPileJson();
+            schedulePileSave(true);
+            renderPileList();
+          }
+        });
+        row.addEventListener("dragend", () => {
+          draggedPadId = "";
+          clearDropIndicators();
+        });
+      }
+
       const mainBtn = document.createElement("button");
       mainBtn.type = "button";
       mainBtn.className = "pile-item-btn";
@@ -465,8 +1026,8 @@
         mainBtn.title = item.id;
       }
       mainBtn.addEventListener("click", () => {
+        if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(false);
         selectPad(item.id);
-        if (window.innerWidth < DESKTOP_BP) setDrawerOpen(false);
       });
       mainBtn.addEventListener("dblclick", (e) => {
         e.preventDefault();
@@ -554,7 +1115,7 @@
   }
 
   async function undoRemovePad() {
-    if (pileLocked || !lastRemoved) return;
+    if (isPileBlocked() || !lastRemoved) return;
     const { item, index, wasActive } = lastRemoved;
     clearUndoRemove();
     if (!pileData.pads.some((p) => p.id === item.id)) {
@@ -574,6 +1135,7 @@
   });
 
   async function removePad(id) {
+    if (isPileBlocked()) return;
     const idx = pileData.pads.findIndex((p) => p.id === id);
     if (idx === -1) return;
     const [removed] = pileData.pads.splice(idx, 1);
@@ -584,6 +1146,7 @@
     if (wasActive) {
       selectSeq++;
       activePadId = "";
+      if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(true);
       renderPileList();
       await editorApi.closePad(
         "No pad selected. Create a new pad or paste a coopad URL in the pile drawer."
@@ -605,24 +1168,26 @@
   }
 
   newPadBtn.addEventListener("click", async () => {
-    if (pileLocked) return;
+    if (isPileBlocked()) return;
     const id = randomB64Url(16);
     const k = randomB64Url(32);
-    pileData.pads.push({ id, k, t: "" });
+    pileData.pads.unshift({ id, k, t: "" });
     refreshPileJson();
     schedulePileSave(true);
     setAddFormOpen(false);
+    if (searchQuery) setSearchQuery("");
+    if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(false);
     await selectPad(id);
-    if (window.innerWidth < DESKTOP_BP) setDrawerOpen(false);
   });
 
   addUrlBtn.addEventListener("click", () => {
+    if (isPileBlocked()) return;
     setAddFormOpen(addForm.hidden);
   });
 
   addForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (pileLocked) return;
+    if (isPileBlocked()) return;
     const parsed = parseCoopadUrl(addInput.value);
     if (!parsed) {
       addErrEl.textContent = "Invalid coopad URL (must include #key).";
@@ -632,13 +1197,17 @@
     const existing = pileData.pads.find((p) => p.id === parsed.id);
     if (existing) {
       setAddFormOpen(false);
+      if (searchQuery) setSearchQuery("");
+      if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(false);
       await selectPad(existing.id);
       return;
     }
-    pileData.pads.push({ id: parsed.id, k: parsed.k, t: "" });
+    pileData.pads.unshift({ id: parsed.id, k: parsed.k, t: "" });
     refreshPileJson();
     schedulePileSave(true);
     setAddFormOpen(false);
+    if (searchQuery) setSearchQuery("");
+    if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(false);
     await selectPad(parsed.id);
   });
 
@@ -687,7 +1256,7 @@
   }
 
   function schedulePileSave(immediate) {
-    if (pileLocked) return;
+    if (isPileBlocked()) return;
     pileDirty = true;
     if (pileSaveTimer) {
       clearTimeout(pileSaveTimer);
@@ -703,25 +1272,29 @@
       clearTimeout(pileSaveTimer);
       pileSaveTimer = null;
     }
-    if (pileLocked || !pileConnected || !pileInitialized || !pileWs || pileWs.readyState !== WebSocket.OPEN) {
+    if (isPileBlocked() || !pileConnected || !pileInitialized || !pileWs || pileWs.readyState !== WebSocket.OPEN) {
       return;
     }
     if (pileInFlight) return;
-    if (pileDataJson === lastSyncedPileJson && !pileDirty) return;
+    const lockSaltSnap = currentPileLockSalt();
+    const lockSnap = pileLockState;
+    if (pileDataJson === lastSyncedPileJson && lockSaltSnap === pileLastSyncedLockSalt && !pileDirty) return;
 
     const snap = clonePile(pileData);
     const snapJson = JSON.stringify(snap);
     pileInFlight = true;
     pileInFlightSnap = snap;
     pileInFlightJson = snapJson;
+    pileInFlightLockSalt = lockSaltSnap;
     pileDirty = false;
 
     try {
-      const ct = await encryptPilePayload(snap, pileKey, pileId);
+      const ct = await encryptPilePayload(snap, pileKey, pileId, lockSnap);
       if (!pileWs || pileWs.readyState !== WebSocket.OPEN) {
         pileInFlight = false;
         pileInFlightSnap = null;
         pileInFlightJson = null;
+        pileInFlightLockSalt = "";
         pileDirty = true;
         return;
       }
@@ -734,45 +1307,101 @@
       pileInFlight = false;
       pileInFlightSnap = null;
       pileInFlightJson = null;
+      pileInFlightLockSalt = "";
       pileDirty = true;
       showBanner("Pile encryption error: " + err.message);
     }
   }
 
+  function enterPilePassphraseLockView(version, env) {
+    pileAwaitingPassphrase = true;
+    pilePendingLockedFrame = { version, env };
+    pileLockState = null;
+    pileLastSyncedLockSalt = env.salt;
+    pileDirty = false;
+    pileInFlight = false;
+    pileInFlightSnap = null;
+    pileInFlightJson = null;
+    pileInFlightLockSalt = "";
+    if (pileSaveTimer) {
+      clearTimeout(pileSaveTimer);
+      pileSaveTimer = null;
+    }
+    clearUndoRemove();
+    setAddFormOpen(false);
+    editingPadId = "";
+    selectSeq++;
+    activePadId = "";
+    pileData = { pads: [] };
+    pileDataJson = JSON.stringify(pileData);
+    lastSyncedPile = { pads: [] };
+    lastSyncedPileJson = pileDataJson;
+    updatePileLockBtn();
+    setMobileDrawerOpen(true);
+    renderPileList();
+    editorApi.closePad("This pile is locked with a passphrase.");
+    openPileLockDialog("unlock");
+  }
+
   async function handlePileStateFrame(version, ctBytes) {
     let remote;
     try {
-      remote = await decryptPilePayload(ctBytes, pileKey, pileId);
+      remote = await decryptPilePayload(ctBytes, pileKey, pileId, pileLockState);
     } catch (_) {
       pileLocked = true;
       showBanner("Decryption failed: the pile encryption key in this URL is invalid or corrupted.");
       return;
     }
 
-    const remoteJson = JSON.stringify(remote);
     pileVersion = version;
     const wasInit = !pileInitialized;
     pileInitialized = true;
 
+    if (remote.lockedEnvelope) {
+      enterPilePassphraseLockView(version, remote.lockedEnvelope);
+      return;
+    }
+
+    if (remote.lockMeta) {
+      pileLastSyncedLockSalt = remote.lockMeta.salt;
+    } else if (pileLockState && !pileInFlight && !pileDirty) {
+      pileLockState = null;
+      pileLastSyncedLockSalt = "";
+      updatePileLockBtn();
+    } else if (!remote.lockMeta) {
+      pileLastSyncedLockSalt = "";
+    }
+
+    if (pileAwaitingPassphrase) {
+      pileAwaitingPassphrase = false;
+      pilePendingLockedFrame = null;
+      updatePileLockBtn();
+      if (pileLockDialog.open && pileLockDialogMode === "unlock") pileLockDialog.close();
+      editorApi.closePad("No pad selected. Select a pad from the pile drawer or create a new one.");
+    }
+
+    const remoteClean = { pads: remote.pads };
+    const remoteJson = JSON.stringify(remoteClean);
+
     let needResave = false;
     if (wasInit && !pileDirty && !pileInFlight) {
-      pileData = clonePile(remote);
+      pileData = clonePile(remoteClean);
       pileDataJson = remoteJson;
-      lastSyncedPile = clonePile(remote);
+      lastSyncedPile = clonePile(remoteClean);
       lastSyncedPileJson = remoteJson;
     } else if (pileDataJson === remoteJson) {
-      lastSyncedPile = clonePile(remote);
+      lastSyncedPile = clonePile(remoteClean);
       lastSyncedPileJson = remoteJson;
-      if (!pileInFlight) pileDirty = false;
+      if (!pileInFlight && currentPileLockSalt() === pileLastSyncedLockSalt) pileDirty = false;
     } else if (!pileDirty && !pileInFlight) {
-      pileData = clonePile(remote);
+      pileData = clonePile(remoteClean);
       pileDataJson = remoteJson;
-      lastSyncedPile = clonePile(remote);
+      lastSyncedPile = clonePile(remoteClean);
       lastSyncedPileJson = remoteJson;
     } else {
-      const merged = mergePileThreeWay(lastSyncedPile, pileData, remote);
+      const merged = mergePileThreeWay(lastSyncedPile, pileData, remoteClean);
       const mergedJson = JSON.stringify(merged);
-      lastSyncedPile = clonePile(remote);
+      lastSyncedPile = clonePile(remoteClean);
       lastSyncedPileJson = remoteJson;
       pileData = merged;
       pileDataJson = mergedJson;
@@ -793,7 +1422,11 @@
       pileDirty = true;
       if (!pileInFlight) schedulePileSave(false);
     }
-    if (pileDirty && !pileInFlight && pileDataJson !== lastSyncedPileJson) {
+    if (
+      pileDirty &&
+      !pileInFlight &&
+      (pileDataJson !== lastSyncedPileJson || currentPileLockSalt() !== pileLastSyncedLockSalt)
+    ) {
       flushPileSave();
     }
   }
@@ -873,7 +1506,10 @@
       pileInFlight = false;
       pileInFlightSnap = null;
       pileInFlightJson = null;
-      if (pileDataJson !== lastSyncedPileJson) pileDirty = true;
+      pileInFlightLockSalt = "";
+      if (pileDataJson !== lastSyncedPileJson || currentPileLockSalt() !== pileLastSyncedLockSalt) {
+        pileDirty = true;
+      }
       setPileStatus("Offline");
       schedulePileReconnect();
     };
@@ -896,11 +1532,13 @@
         if (pileInFlightSnap) {
           lastSyncedPile = pileInFlightSnap;
           lastSyncedPileJson = pileInFlightJson;
+          pileLastSyncedLockSalt = pileInFlightLockSalt;
         }
         pileInFlight = false;
         pileInFlightSnap = null;
         pileInFlightJson = null;
-        if (pileDirty || pileDataJson !== lastSyncedPileJson) {
+        pileInFlightLockSalt = "";
+        if (pileDirty || pileDataJson !== lastSyncedPileJson || currentPileLockSalt() !== pileLastSyncedLockSalt) {
           flushPileSave();
         }
       } else if (type === MSG_CONFLICT && buf.length >= 29) {
@@ -909,12 +1547,14 @@
         pileInFlight = false;
         pileInFlightSnap = null;
         pileInFlightJson = null;
+        pileInFlightLockSalt = "";
         pileDirty = true;
         await handlePileStateFrame(version, ct);
       } else if (type === MSG_ERROR) {
         pileInFlight = false;
         pileInFlightSnap = null;
         pileInFlightJson = null;
+        pileInFlightLockSalt = "";
         showBanner("Pile error: " + dec.decode(buf.slice(1)));
       }
     };

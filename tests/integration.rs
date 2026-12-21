@@ -1070,6 +1070,17 @@ async fn pile_routing_session_isolation_and_ws_relay() {
     let (pile_idx_headers, pile_idx_body) = split_http_response(&pile_idx_resp);
     assert!(pile_idx_headers.starts_with("HTTP/1.1 200"));
     assert!(pile_idx_body.contains("/pile.js"));
+    assert!(pile_idx_body.contains("/pile-favicon.svg"));
+    assert!(pile_idx_body.contains("<title>coopad/pile</title>"));
+
+    let fav_req = format!(
+        "GET /pile-favicon.svg HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: {BROWSER_UA}\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n\r\n"
+    );
+    let fav_resp = raw_http(addr, &fav_req).await;
+    let (fav_headers, fav_body) = split_http_response(&fav_resp);
+    assert!(fav_headers.starts_with("HTTP/1.1 200"));
+    assert!(fav_headers.to_ascii_lowercase().contains("image/svg+xml"));
+    assert!(fav_body.contains("<svg"));
 
     // Invalid pile ID returns 404.
     let bad_req = format!(

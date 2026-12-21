@@ -40,6 +40,7 @@ const DIAGRAMS_JS: &str = include_str!("../static/diagrams.js");
 const APP_JS: &str = include_str!("../static/app.js");
 const PILE_JS: &str = include_str!("../static/pile.js");
 const FAVICON_SVG: &str = include_str!("../static/favicon.svg");
+const PILE_FAVICON_SVG: &str = include_str!("../static/pile-favicon.svg");
 const MANIFEST_JSON: &str = include_str!("../static/manifest.webmanifest");
 const ROBOTS_TXT: &str = "\
 User-agent: SkypeUriPreview\nAllow: /\n\n\
@@ -108,17 +109,28 @@ fn pad_html() -> &'static str {
 fn pile_html(is_pile_item: bool) -> &'static str {
     if is_pile_item {
         PILE_ITEM_HTML.get_or_init(|| {
-            pad_html().replace(
-                "<script defer src=\"/app.js\"></script>",
-                "<script defer src=\"/app.js\"></script>\n<script defer src=\"/pile.js\"></script>",
-            )
+            pad_html()
+                .replace(
+                    "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">",
+                    "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/pile-favicon.svg\">",
+                )
+                .replace(
+                    "<script defer src=\"/app.js\"></script>",
+                    "<script defer src=\"/app.js\"></script>\n<script defer src=\"/pile.js\"></script>",
+                )
         })
     } else {
         PILE_INDEX_HTML.get_or_init(|| {
-            INDEX_HTML.replace(
-                "<script defer src=\"/app.js\"></script>",
-                "<script defer src=\"/app.js\"></script>\n<script defer src=\"/pile.js\"></script>",
-            )
+            INDEX_HTML
+                .replace(
+                    "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">",
+                    "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/pile-favicon.svg\">",
+                )
+                .replace("<title>coopad</title>", "<title>coopad/pile</title>")
+                .replace(
+                    "<script defer src=\"/app.js\"></script>",
+                    "<script defer src=\"/app.js\"></script>\n<script defer src=\"/pile.js\"></script>",
+                )
         })
     }
 }
@@ -164,6 +176,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/app.js", get(serve_app_js))
         .route("/pile.js", get(serve_pile_js))
         .route("/favicon.svg", get(serve_favicon_svg))
+        .route("/pile-favicon.svg", get(serve_pile_favicon_svg))
         .route("/favicon.ico", get(serve_favicon))
         .route("/manifest.webmanifest", get(serve_manifest))
         .route("/session/{pad_id}", post(create_session))
@@ -329,6 +342,15 @@ async fn serve_favicon_svg(headers: HeaderMap) -> Response {
         "image/svg+xml; charset=utf-8",
         "public, max-age=86400",
         FAVICON_SVG,
+    )
+}
+
+async fn serve_pile_favicon_svg(headers: HeaderMap) -> Response {
+    asset_response(
+        &headers,
+        "image/svg+xml; charset=utf-8",
+        "public, max-age=86400",
+        PILE_FAVICON_SVG,
     )
 }
 

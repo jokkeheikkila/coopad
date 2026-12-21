@@ -61,6 +61,7 @@
   const lockCancelBtn = document.getElementById("lock-cancel-btn");
   const lockSubmitBtn = document.getElementById("lock-submit-btn");
   const lockActionsUnlock = document.getElementById("lock-actions-unlock");
+  const lockUnlockCancelBtn = document.getElementById("lock-unlock-cancel-btn");
   const lockUnlockBtn = document.getElementById("lock-unlock-btn");
   const lockActionsManage = document.getElementById("lock-actions-manage");
   const lockManageCancelBtn = document.getElementById("lock-manage-cancel-btn");
@@ -1941,14 +1942,16 @@
     const isSet = mode === "set";
     const isUnlock = mode === "unlock";
     const isManage = mode === "manage";
+    const blockUnlockClose = isUnlock && !isPileMode;
 
-    lockClose.hidden = isUnlock;
-    lockDialog.setAttribute("closedby", isUnlock ? "none" : "closerequest");
+    lockClose.hidden = blockUnlockClose;
+    lockDialog.setAttribute("closedby", blockUnlockClose ? "none" : "closerequest");
     lockPassWrap.hidden = isManage;
     lockConfirmWrap.hidden = !isSet;
     lockCountEl.hidden = !isSet;
     lockActionsSet.hidden = !isSet;
     lockActionsUnlock.hidden = !isUnlock;
+    if (lockUnlockCancelBtn) lockUnlockCancelBtn.hidden = !isPileMode;
     lockActionsManage.hidden = !isManage;
 
     if (isSet) {
@@ -1974,6 +1977,14 @@
     if (!isManage) lockPassInput.focus();
   }
 
+  function cancelPadUnlockInPile() {
+    if (!isPileMode || !awaitingPassphrase || lockBusy) return;
+    closePadInPile("No pad selected. Select a pad from the pile drawer or create a new one.");
+    if (window.CoopadEditor && typeof window.CoopadEditor.onUnlockCancel === "function") {
+      window.CoopadEditor.onUnlockCancel();
+    }
+  }
+
   lockBtn.addEventListener("click", () => {
     if (locked) return;
     lockBtn.blur();
@@ -1982,19 +1993,36 @@
     else openLockDialog("set");
   });
   lockClose.addEventListener("click", () => {
-    if (!awaitingPassphrase && !lockBusy) lockDialog.close();
+    if (lockBusy) return;
+    if (awaitingPassphrase) {
+      if (isPileMode) cancelPadUnlockInPile();
+      return;
+    }
+    lockDialog.close();
   });
   lockCancelBtn.addEventListener("click", () => {
     if (!lockBusy) lockDialog.close();
   });
+  if (lockUnlockCancelBtn) {
+    lockUnlockCancelBtn.addEventListener("click", () => {
+      cancelPadUnlockInPile();
+    });
+  }
   lockManageCancelBtn.addEventListener("click", () => {
     if (!lockBusy) lockDialog.close();
   });
   lockDialog.addEventListener("cancel", (e) => {
-    if (awaitingPassphrase || lockBusy) e.preventDefault();
+    if (lockBusy || (awaitingPassphrase && !isPileMode)) {
+      e.preventDefault();
+      return;
+    }
+    if (awaitingPassphrase && isPileMode) {
+      e.preventDefault();
+      cancelPadUnlockInPile();
+    }
   });
   lockDialog.addEventListener("close", () => {
-    if (awaitingPassphrase && !lockDialog.open) {
+    if (awaitingPassphrase && !isPileMode && !lockDialog.open) {
       lockDialog.showModal();
       lockPassInput.focus();
     }
@@ -2004,8 +2032,12 @@
     lockBackdropDown = e.target === lockDialog;
   });
   lockDialog.addEventListener("click", (e) => {
-    if (lockBackdropDown && e.target === lockDialog && !awaitingPassphrase && !lockBusy) {
-      lockDialog.close();
+    if (lockBackdropDown && e.target === lockDialog && !lockBusy) {
+      if (awaitingPassphrase) {
+        if (isPileMode) cancelPadUnlockInPile();
+      } else {
+        lockDialog.close();
+      }
     }
     lockBackdropDown = false;
   });

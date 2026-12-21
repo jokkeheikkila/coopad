@@ -385,12 +385,85 @@ async function makeKey() {
     { id: "PadThree12345678", k: keyA, t: "" },
   ]);
 
-  // Pad title length capped at 60 characters.
+  // Pad title length capped at 50 characters.
   const longTitle = "a".repeat(80);
   const sanitized = pile.sanitizePile({
     pads: [{ id: "PadOne1234567890", k: keyA, t: longTitle }],
   });
-  assert.equal(sanitized.pads[0].t.length, 60);
+  assert.equal(sanitized.pads[0].t.length, 50);
+
+  // Drag reorder helper and search filter helper.
+  const list3 = [
+    { id: "PadOne1234567890", k: keyA, t: "Alpha notes" },
+    { id: "PadTwo1234567890", k: keyB, t: "Beta tasks" },
+    { id: "PadThree12345678", k: keyA, t: "" },
+  ];
+  assert.deepEqual(
+    pile.reorderPads(list3, "PadThree12345678", "PadOne1234567890", false).map((p) => p.id),
+    ["PadThree12345678", "PadOne1234567890", "PadTwo1234567890"]
+  );
+  assert.deepEqual(
+    pile.reorderPads(list3, "PadOne1234567890", "PadTwo1234567890", true).map((p) => p.id),
+    ["PadTwo1234567890", "PadOne1234567890", "PadThree12345678"]
+  );
+  assert.equal(pile.reorderPads(list3, "PadOne1234567890", "PadTwo1234567890", false), null);
+  assert.deepEqual(pile.filterPads(list3, "beta").map((p) => p.id), ["PadTwo1234567890"]);
+  assert.deepEqual(pile.filterPads(list3, "padthree").map((p) => p.id), ["PadThree12345678"]);
+  assert.equal(pile.filterPads(list3, "").length, 3);
+
+  // 3-way merge preserves local reorder when remote only renames or adds.
+  const baseOrder = { pads: list3 };
+  const localReordered = { pads: [list3[2], list3[0], list3[1]] };
+  const remoteRenamed = {
+    pads: [
+      { id: "PadOne1234567890", k: keyA, t: "Alpha updated" },
+      list3[1],
+      list3[2],
+      { id: "PadFour123456789", k: keyB, t: "New" },
+    ],
+  };
+  const mergedOrder = pile.mergePileThreeWay(baseOrder, localReordered, remoteRenamed);
+  assert.deepEqual(
+    mergedOrder.pads.map((p) => [p.id, p.t]),
+    [
+      ["PadThree12345678", ""],
+      ["PadOne1234567890", "Alpha updated"],
+      ["PadTwo1234567890", "Beta tasks"],
+      ["PadFour123456789", "New"],
+    ]
+  );
+
+  // Passphrase-locked pile envelope (PBKDF2-SHA-256 + nested AES-256-GCM).
+  const pileSalt = new Uint8Array(16);
+  webcrypto.getRandomValues(pileSalt);
+  const pileSaltB64 = helpers.toB64Url(pileSalt);
+  const pilePassKey = await pile.derivePassphraseKey("correct horse battery staple pile", pileSalt, 100000);
+  const pileLockObj = { key: pilePassKey, saltB64: pileSaltB64, iter: 100000 };
+  const lockedPileCt = await pile.encryptPilePayload(samplePile, pileKey, "PileId1234567890", pileLockObj);
+
+  // Without passphrase, decryptPilePayload returns lockedEnvelope without leaking pads.
+  const lockedView = await pile.decryptPilePayload(lockedPileCt, pileKey, "PileId1234567890", null);
+  assert.ok(lockedView.lockedEnvelope);
+  assert.equal(lockedView.lockedEnvelope.kdf, "pbkdf2-sha256");
+  assert.equal("pads" in lockedView, false);
+
+  // Unlocking with correct passphrase decrypts pads.
+  const unlockedPile = await pile.decryptLockedPileEnvelope(lockedView.lockedEnvelope, pilePassKey, "PileId1234567890");
+  assert.deepEqual(unlockedPile, samplePile);
+
+  // Direct decrypt with activeLock succeeds.
+  const directPile = await pile.decryptPilePayload(lockedPileCt, pileKey, "PileId1234567890", pileLockObj);
+  assert.deepEqual(directPile.pads, samplePile.pads);
+  assert.ok(directPile.lockMeta);
+
+  // Wrong passphrase or wrong pileId AAD fails inner GCM authentication.
+  const wrongPilePassKey = await pile.derivePassphraseKey("wrong passphrase for locked pile!!", pileSalt, 100000);
+  await assert.rejects(() =>
+    pile.decryptLockedPileEnvelope(lockedView.lockedEnvelope, wrongPilePassKey, "PileId1234567890")
+  );
+  await assert.rejects(() =>
+    pile.decryptLockedPileEnvelope(lockedView.lockedEnvelope, pilePassKey, "OtherPile1234567")
+  );
 }
 
 console.log("All frontend tests passed!");
