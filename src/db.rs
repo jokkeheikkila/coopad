@@ -6,6 +6,12 @@ use rusqlite::{backup::Backup, params, Connection, OpenFlags, OptionalExtension,
 
 pub const DEFAULT_MAX_DB_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreTable {
+    Pads,
+    Piles,
+}
+
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
@@ -111,6 +117,15 @@ impl Db {
                 last_accessed_at INTEGER NOT NULL
             ) WITHOUT ROWID;
 
+            CREATE TABLE IF NOT EXISTS piles (
+                id               TEXT PRIMARY KEY,
+                version          INTEGER NOT NULL,
+                ciphertext       BLOB NOT NULL,
+                created_at       INTEGER NOT NULL,
+                updated_at       INTEGER NOT NULL,
+                last_accessed_at INTEGER NOT NULL
+            ) WITHOUT ROWID;
+
             CREATE TABLE IF NOT EXISTS server_meta (
                 key   TEXT PRIMARY KEY,
                 value BLOB NOT NULL
@@ -190,20 +205,41 @@ impl Db {
     }
 
     pub async fn load_pad(&self, id: String) -> Result<Option<PadRecord>, DbError> {
+        self.load_record(StoreTable::Pads, id).await
+    }
+
+    pub async fn load_pile(&self, id: String) -> Result<Option<PadRecord>, DbError> {
+        self.load_record(StoreTable::Piles, id).await
+    }
+
+    pub async fn load_record(
+        &self,
+        table: StoreTable,
+        id: String,
+    ) -> Result<Option<PadRecord>, DbError> {
         let conn = Arc::clone(&self.conn);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-
-        tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().expect("sqlite mutex poisoned");
-            let mut stmt = guard.prepare_cached(
+        let sql = match table {
+            StoreTable::Pads => {
                 "UPDATE pads
                  SET last_accessed_at = ?2
                  WHERE id = ?1
-                 RETURNING version, created_at, updated_at, ciphertext",
-            )?;
+                 RETURNING version, created_at, updated_at, ciphertext"
+            }
+            StoreTable::Piles => {
+                "UPDATE piles
+                 SET last_accessed_at = ?2
+                 WHERE id = ?1
+                 RETURNING version, created_at, updated_at, ciphertext"
+            }
+        };
+
+        tokio::task::spawn_blocking(move || {
+            let guard = conn.lock().expect("sqlite mutex poisoned");
+            let mut stmt = guard.prepare_cached(sql)?;
             let row = stmt
                 .query_row(params![&id, now], |r| {
                     let version: i64 = r.get(0)?;
@@ -231,20 +267,57 @@ impl Db {
         expected_version: u64,
         ciphertext: Vec<u8>,
     ) -> Result<SaveOutcome, DbError> {
+        self.save_record(StoreTable::Pads, id, expected_version, ciphertext)
+            .await
+    }
+
+    pub async fn save_pile(
+        &self,
+        id: String,
+        expected_version: u64,
+        ciphertext: Vec<u8>,
+    ) -> Result<SaveOutcome, DbError> {
+        self.save_record(StoreTable::Piles, id, expected_version, ciphertext)
+            .await
+    }
+
+    pub async fn save_record(
+        &self,
+        table: StoreTable,
+        id: String,
+        expected_version: u64,
+        ciphertext: Vec<u8>,
+    ) -> Result<SaveOutcome, DbError> {
         let conn = Arc::clone(&self.conn);
         let now_u64 = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
         let now = now_u64 as i64;
+        let (select_sql, insert_sql, update_sql) = match table {
+            StoreTable::Pads => (
+                "SELECT version, created_at, updated_at, ciphertext FROM pads WHERE id = ?1",
+                "INSERT INTO pads (id, version, ciphertext, created_at, updated_at, last_accessed_at)
+                 VALUES (?1, 1, ?2, ?3, ?3, ?3)",
+                "UPDATE pads
+                 SET version = ?2, ciphertext = ?3, updated_at = ?4
+                 WHERE id = ?1",
+            ),
+            StoreTable::Piles => (
+                "SELECT version, created_at, updated_at, ciphertext FROM piles WHERE id = ?1",
+                "INSERT INTO piles (id, version, ciphertext, created_at, updated_at, last_accessed_at)
+                 VALUES (?1, 1, ?2, ?3, ?3, ?3)",
+                "UPDATE piles
+                 SET version = ?2, ciphertext = ?3, updated_at = ?4
+                 WHERE id = ?1",
+            ),
+        };
 
         tokio::task::spawn_blocking(move || {
             let mut guard = conn.lock().expect("sqlite mutex poisoned");
             let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let existing: Option<PadRecord> = {
-                let mut stmt = tx.prepare_cached(
-                    "SELECT version, created_at, updated_at, ciphertext FROM pads WHERE id = ?1",
-                )?;
+                let mut stmt = tx.prepare_cached(select_sql)?;
                 stmt.query_row(params![&id], |r| {
                     let version: i64 = r.get(0)?;
                     let created_at: i64 = r.get(1)?;
@@ -270,10 +343,7 @@ impl Db {
                             ciphertext: Vec::new(),
                         }
                     } else {
-                        let mut stmt = tx.prepare_cached(
-                            "INSERT INTO pads (id, version, ciphertext, created_at, updated_at, last_accessed_at)
-                             VALUES (?1, 1, ?2, ?3, ?3, ?3)",
-                        )?;
+                        let mut stmt = tx.prepare_cached(insert_sql)?;
                         stmt.execute(params![&id, ciphertext, now])?;
                         SaveOutcome::Saved {
                             version: 1,
@@ -292,11 +362,7 @@ impl Db {
                         }
                     } else {
                         let new_version = rec.version + 1;
-                        let mut stmt = tx.prepare_cached(
-                            "UPDATE pads
-                             SET version = ?2, ciphertext = ?3, updated_at = ?4
-                             WHERE id = ?1",
-                        )?;
+                        let mut stmt = tx.prepare_cached(update_sql)?;
                         stmt.execute(params![&id, new_version as i64, ciphertext, now])?;
                         SaveOutcome::Saved {
                             version: new_version,
@@ -316,6 +382,8 @@ impl Db {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbStats {
     pub pad_count: u64,
+    pub pile_count: u64,
+    pub pile_total_ciphertext_bytes: u64,
     pub total_ciphertext_bytes: u64,
     pub avg_ciphertext_bytes: u64,
     pub min_ciphertext_bytes: u64,
@@ -394,6 +462,24 @@ pub fn database_stats(path: &Path) -> Result<DbStats, DbError> {
         },
     )?;
 
+    let has_piles_table: bool = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'piles'",
+            [],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+    let (pile_count, pile_total_bytes): (i64, i64) = if has_piles_table {
+        conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(length(ciphertext)), 0) FROM piles",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+    } else {
+        (0, 0)
+    };
+
     let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
     let page_count: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
     let freelist_count: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
@@ -405,6 +491,8 @@ pub fn database_stats(path: &Path) -> Result<DbStats, DbError> {
     let ps = page_size.max(0) as u64;
     Ok(DbStats {
         pad_count: pad_count.max(0) as u64,
+        pile_count: pile_count.max(0) as u64,
+        pile_total_ciphertext_bytes: pile_total_bytes.max(0) as u64,
         total_ciphertext_bytes: total_bytes.max(0) as u64,
         avg_ciphertext_bytes: avg_bytes.max(0.0).round() as u64,
         min_ciphertext_bytes: min_bytes.max(0) as u64,

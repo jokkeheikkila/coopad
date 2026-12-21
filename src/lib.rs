@@ -15,7 +15,7 @@ use axum::Router;
 use bytes::{BufMut, Bytes, BytesMut};
 use tokio::sync::broadcast;
 
-use crate::db::{Db, DbError, SaveOutcome};
+use crate::db::{Db, DbError, SaveOutcome, StoreTable};
 use crate::guard::{
     build_nav_set_cookie, is_https_request, is_link_preview_bot, mint_ws_ticket, unix_now,
     validate_document_navigation, validate_session_handshake, validate_static_asset,
@@ -38,6 +38,7 @@ const INDEX_HTML: &str = include_str!("../static/index.html");
 const STYLE_CSS: &str = include_str!("../static/style.css");
 const DIAGRAMS_JS: &str = include_str!("../static/diagrams.js");
 const APP_JS: &str = include_str!("../static/app.js");
+const PILE_JS: &str = include_str!("../static/pile.js");
 const FAVICON_SVG: &str = include_str!("../static/favicon.svg");
 const MANIFEST_JSON: &str = include_str!("../static/manifest.webmanifest");
 const ROBOTS_TXT: &str = "\
@@ -85,6 +86,8 @@ const PERMISSIONS_POLICY: &str =
 const CSP_HEADER: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 static PAD_HTML: OnceLock<String> = OnceLock::new();
+static PILE_INDEX_HTML: OnceLock<String> = OnceLock::new();
+static PILE_ITEM_HTML: OnceLock<String> = OnceLock::new();
 
 fn pad_html() -> &'static str {
     PAD_HTML.get_or_init(|| {
@@ -100,6 +103,24 @@ fn pad_html() -> &'static str {
             .join("\n")
             + "\n"
     })
+}
+
+fn pile_html(is_pile_item: bool) -> &'static str {
+    if is_pile_item {
+        PILE_ITEM_HTML.get_or_init(|| {
+            pad_html().replace(
+                "<script defer src=\"/app.js\"></script>",
+                "<script defer src=\"/app.js\"></script>\n<script defer src=\"/pile.js\"></script>",
+            )
+        })
+    } else {
+        PILE_INDEX_HTML.get_or_init(|| {
+            INDEX_HTML.replace(
+                "<script defer src=\"/app.js\"></script>",
+                "<script defer src=\"/app.js\"></script>\n<script defer src=\"/pile.js\"></script>",
+            )
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -131,11 +152,17 @@ impl AppState {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(serve_index))
+        .route("/pile", get(serve_pile_index))
+        .route("/pile/", get(serve_pile_index))
+        .route("/pile/session/{pile_id}", post(create_pile_session))
+        .route("/pile/ws/{pile_id}", get(ws_pile_handler))
+        .route("/pile/{pile_id}", get(serve_pile))
         .route("/health", get(health))
         .route("/robots.txt", get(serve_robots))
         .route("/style.css", get(serve_style_css))
         .route("/diagrams.js", get(serve_diagrams_js))
         .route("/app.js", get(serve_app_js))
+        .route("/pile.js", get(serve_pile_js))
         .route("/favicon.svg", get(serve_favicon_svg))
         .route("/favicon.ico", get(serve_favicon))
         .route("/manifest.webmanifest", get(serve_manifest))
@@ -287,6 +314,15 @@ async fn serve_app_js(headers: HeaderMap) -> Response {
     )
 }
 
+async fn serve_pile_js(headers: HeaderMap) -> Response {
+    asset_response(
+        &headers,
+        "application/javascript; charset=utf-8",
+        "no-cache",
+        PILE_JS,
+    )
+}
+
 async fn serve_favicon_svg(headers: HeaderMap) -> Response {
     asset_response(
         &headers,
@@ -326,14 +362,13 @@ fn preview_html_response(is_pad: bool) -> Response {
         .into_response()
 }
 
-fn html_response(headers: &HeaderMap, state: &AppState, is_pad: bool) -> Response {
+fn html_response(headers: &HeaderMap, state: &AppState, is_pad: bool, body: &'static str) -> Response {
     if is_link_preview_bot(headers) {
         return preview_html_response(is_pad);
     }
     let Some(ua) = validate_document_navigation(headers) else {
         return forbidden_response();
     };
-    let body: &'static str = if is_pad { pad_html() } else { INDEX_HTML };
     let secure = is_https_request(headers, state.trust_proxy);
     let cookie = build_nav_set_cookie(ua, state.db.session_secret(), unix_now(), secure);
 
@@ -362,7 +397,7 @@ fn html_response(headers: &HeaderMap, state: &AppState, is_pad: bool) -> Respons
 }
 
 async fn serve_index(headers: HeaderMap, State(state): State<AppState>) -> Response {
-    html_response(&headers, &state, false)
+    html_response(&headers, &state, false, INDEX_HTML)
 }
 
 async fn serve_pad(
@@ -373,7 +408,22 @@ async fn serve_pad(
     if !is_valid_pad_id(&pad_id) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    html_response(&headers, &state, true)
+    html_response(&headers, &state, true, pad_html())
+}
+
+async fn serve_pile_index(headers: HeaderMap, State(state): State<AppState>) -> Response {
+    html_response(&headers, &state, false, pile_html(false))
+}
+
+async fn serve_pile(
+    Path(pile_id): Path<String>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Response {
+    if !is_valid_pad_id(&pile_id) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    html_response(&headers, &state, true, pile_html(true))
 }
 
 pub fn extract_client_ip(headers: &HeaderMap, addr: SocketAddr, trust_proxy: bool) -> IpAddr {
@@ -401,20 +451,40 @@ async fn create_session(
     headers: HeaderMap,
     State(state): State<AppState>,
 ) -> Response {
-    if !is_valid_pad_id(&pad_id) {
-        return (StatusCode::BAD_REQUEST, "invalid pad id").into_response();
+    create_scoped_session(&pad_id, &pad_id, addr, &headers, &state)
+}
+
+async fn create_pile_session(
+    Path(pile_id): Path<String>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Response {
+    let scope = format!("pile:{pile_id}");
+    create_scoped_session(&pile_id, &scope, addr, &headers, &state)
+}
+
+fn create_scoped_session(
+    id: &str,
+    ticket_scope: &str,
+    addr: SocketAddr,
+    headers: &HeaderMap,
+    state: &AppState,
+) -> Response {
+    if !is_valid_pad_id(id) {
+        return (StatusCode::BAD_REQUEST, "invalid id").into_response();
     }
     let now = unix_now();
-    let Some(ua) = validate_session_handshake(&headers, state.db.session_secret(), now) else {
+    let Some(ua) = validate_session_handshake(headers, state.db.session_secret(), now) else {
         return forbidden_response();
     };
-    let client_ip = extract_client_ip(&headers, addr, state.trust_proxy);
+    let client_ip = extract_client_ip(headers, addr, state.trust_proxy);
     if !state.hub.allow_ip_session(client_ip) {
         return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
     }
 
-    let ticket = mint_ws_ticket(&pad_id, ua, state.db.session_secret(), now);
-    let secure = is_https_request(&headers, state.trust_proxy);
+    let ticket = mint_ws_ticket(ticket_scope, ua, state.db.session_secret(), now);
+    let secure = is_https_request(headers, state.trust_proxy);
     let cookie = build_nav_set_cookie(ua, state.db.session_secret(), now, secure);
 
     let mut resp = (
@@ -447,8 +517,34 @@ async fn ws_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
 ) -> Response {
-    if !is_valid_pad_id(&pad_id) {
-        return (StatusCode::BAD_REQUEST, "invalid pad id").into_response();
+    ws_scoped_handler(ws, StoreTable::Pads, pad_id.clone(), pad_id, uri, addr, headers, state)
+}
+
+async fn ws_pile_handler(
+    ws: WebSocketUpgrade,
+    Path(pile_id): Path<String>,
+    uri: Uri,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Response {
+    let scope = format!("pile:{pile_id}");
+    ws_scoped_handler(ws, StoreTable::Piles, pile_id, scope, uri, addr, headers, state)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ws_scoped_handler(
+    ws: WebSocketUpgrade,
+    table: StoreTable,
+    record_id: String,
+    scope: String,
+    uri: Uri,
+    addr: SocketAddr,
+    headers: HeaderMap,
+    state: AppState,
+) -> Response {
+    if !is_valid_pad_id(&record_id) {
+        return (StatusCode::BAD_REQUEST, "invalid id").into_response();
     }
 
     let Some(ticket) = extract_ticket_param(&uri) else {
@@ -456,7 +552,7 @@ async fn ws_handler(
     };
     if !validate_ws_handshake(
         &headers,
-        &pad_id,
+        &scope,
         ticket,
         state.db.session_secret(),
         unix_now(),
@@ -474,30 +570,32 @@ async fn ws_handler(
 
     ws.max_message_size(max_frame)
         .max_frame_size(max_frame)
-        .on_upgrade(move |socket| handle_socket(socket, pad_id, client_ip, state, guard))
+        .on_upgrade(move |socket| handle_socket(socket, table, record_id, scope, client_ip, state, guard))
 }
 
 async fn handle_socket(
     mut socket: WebSocket,
-    pad_id: String,
+    table: StoreTable,
+    record_id: String,
+    room_key: String,
     client_ip: IpAddr,
     state: AppState,
     mut guard: ConnectionGuard,
 ) {
     let client_id = state.hub.next_client_id();
-    let (room, peers) = guard.attach_room(pad_id.clone());
+    let (room, peers) = guard.attach_room(room_key);
     if peers > 1 {
         room.broadcast(BroadcastMsg::Peers { peers });
     }
     let mut rx = room.subscribe();
 
-    // Send initial encrypted snapshot (or version 0 + empty payload for a brand-new pad).
+    // Send initial encrypted snapshot (or version 0 + empty payload for a brand-new record).
     let (init_version, init_created, init_updated, init_ciphertext) =
-        match state.db.load_pad(pad_id.clone()).await {
+        match state.db.load_record(table, record_id.clone()).await {
             Ok(Some(rec)) => (rec.version, rec.created_at, rec.updated_at, rec.ciphertext),
             Ok(None) => (0, 0, 0, Vec::new()),
             Err(err) => {
-                eprintln!("db load error for {pad_id}: {err}");
+                eprintln!("db load error for {record_id}: {err}");
                 let _ = socket
                     .send(Message::Binary(encode_error("storage read failed")))
                     .await;
@@ -556,7 +654,7 @@ async fn handle_socket(
 
                         match state
                             .db
-                            .save_pad(pad_id.clone(), expected_version, ciphertext.to_vec())
+                            .save_record(table, record_id.clone(), expected_version, ciphertext.to_vec())
                             .await
                         {
                             Ok(SaveOutcome::Saved {
@@ -598,11 +696,11 @@ async fn handle_socket(
                                 }
                             }
                             Err(DbError::StorageFull) => {
-                                eprintln!("db storage full on save for {pad_id}");
+                                eprintln!("db storage full on save for {record_id}");
                                 let _ = socket.send(Message::Binary(encode_error("server storage capacity reached"))).await;
                             }
                             Err(err) => {
-                                eprintln!("db save error for {pad_id}: {err}");
+                                eprintln!("db save error for {record_id}: {err}");
                                 let _ = socket.send(Message::Binary(encode_error("storage write failed"))).await;
                             }
                         }
@@ -636,7 +734,7 @@ async fn handle_socket(
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        if let Ok(Some(rec)) = state.db.load_pad(pad_id.clone()).await {
+                        if let Ok(Some(rec)) = state.db.load_record(table, record_id.clone()).await {
                             let frame = encode_state(
                                 rec.version,
                                 room.peer_count(),

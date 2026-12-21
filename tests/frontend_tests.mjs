@@ -4,10 +4,12 @@ import { webcrypto } from "node:crypto";
 
 const diagramsJs = fs.readFileSync(new URL("../static/diagrams.js", import.meta.url), "utf8");
 const appJs = fs.readFileSync(new URL("../static/app.js", import.meta.url), "utf8");
+const pileJs = fs.readFileSync(new URL("../static/pile.js", import.meta.url), "utf8");
 
-// Verify overall syntax of both frontend modules first.
+// Verify overall syntax of all frontend modules first.
 new Function(diagramsJs);
 new Function(appJs);
+new Function(pileJs);
 
 // Load CoopadDiagrams directly from static/diagrams.js.
 const stubWindow = {};
@@ -314,6 +316,81 @@ async function makeKey() {
   const wrongUrlKey = await makeKey();
   helpers.setContext("LockedPadTest0000001", wrongUrlKey);
   await assert.rejects(() => helpers.decryptPayload(ct, lockObj));
+}
+
+// 10. Pile URL parsing, E2EE round-trip, and 3-way conflict merge.
+{
+  const pileScope = {};
+  new Function("globalThis", "crypto", pileJs)(pileScope, webcrypto);
+  const pile = pileScope.CoopadPile;
+  assert.ok(pile);
+
+  const keyBytesA = new Uint8Array(32).fill(1);
+  const keyBytesB = new Uint8Array(32).fill(2);
+  const keyA = helpers.toB64Url(keyBytesA);
+  const keyB = helpers.toB64Url(keyBytesB);
+
+  assert.deepEqual(
+    pile.parseCoopadUrl(`https://coopad.net/PadOne1234567890#${keyA}`),
+    { id: "PadOne1234567890", k: keyA }
+  );
+  assert.deepEqual(
+    pile.parseCoopadUrl(`/PadTwo1234567890#${keyB}`),
+    { id: "PadTwo1234567890", k: keyB }
+  );
+  assert.equal(pile.parseCoopadUrl("https://coopad.net/PadOne1234567890"), null);
+  assert.equal(pile.parseCoopadUrl("/short#" + keyA), null);
+  assert.equal(pile.parseCoopadUrl("/PadOne1234567890#notakey"), null);
+
+  const pileKey = await makeKey();
+  const samplePile = {
+    pads: [
+      { id: "PadOne1234567890", k: keyA, t: "" },
+      { id: "PadTwo1234567890", k: keyB, t: "Design notes" },
+    ],
+  };
+  const ct = await pile.encryptPilePayload(samplePile, pileKey, "PileId1234567890");
+  const decPile = await pile.decryptPilePayload(ct, pileKey, "PileId1234567890");
+  assert.deepEqual(decPile, samplePile);
+
+  // Wrong pileId AAD or wrong key must fail authentication.
+  const wrongPileKey = await makeKey();
+  await assert.rejects(() => pile.decryptPilePayload(ct, pileKey, "OtherPile1234567"));
+  await assert.rejects(() => pile.decryptPilePayload(ct, wrongPileKey, "PileId1234567890"));
+
+  // 3-way merge: concurrent add + rename + delete.
+  const base = {
+    pads: [
+      { id: "PadOne1234567890", k: keyA, t: "Old" },
+      { id: "PadTwo1234567890", k: keyB, t: "Keep" },
+    ],
+  };
+  const local = {
+    pads: [
+      { id: "PadTwo1234567890", k: keyB, t: "Renamed locally" },
+      { id: "PadThree12345678", k: keyA, t: "" },
+    ],
+  };
+  const remote = {
+    pads: [
+      { id: "PadOne1234567890", k: keyA, t: "Old" },
+      { id: "PadTwo1234567890", k: keyB, t: "Keep" },
+      { id: "PadFour123456789", k: keyB, t: "Added remotely" },
+    ],
+  };
+  const merged = pile.mergePileThreeWay(base, local, remote);
+  assert.deepEqual(merged.pads, [
+    { id: "PadTwo1234567890", k: keyB, t: "Renamed locally" },
+    { id: "PadFour123456789", k: keyB, t: "Added remotely" },
+    { id: "PadThree12345678", k: keyA, t: "" },
+  ]);
+
+  // Pad title length capped at 60 characters.
+  const longTitle = "a".repeat(80);
+  const sanitized = pile.sanitizePile({
+    pads: [{ id: "PadOne1234567890", k: keyA, t: longTitle }],
+  });
+  assert.equal(sanitized.pads[0].t.length, 60);
 }
 
 console.log("All frontend tests passed!");

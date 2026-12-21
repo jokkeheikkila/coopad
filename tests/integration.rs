@@ -1035,6 +1035,7 @@ async fn database_stats_reports_counts_and_sizes() {
 
     let stats = database_stats(&db_path).expect("populated stats");
     assert_eq!(stats.pad_count, 3);
+    assert_eq!(stats.pile_count, 0);
     assert_eq!(stats.total_ciphertext_bytes, 900);
     assert_eq!(stats.avg_ciphertext_bytes, 300);
     assert_eq!(stats.min_ciphertext_bytes, 100);
@@ -1044,6 +1045,114 @@ async fn database_stats_reports_counts_and_sizes() {
     assert!(stats.allocated_bytes > 0);
 
     drop(db);
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+}
+
+#[tokio::test]
+async fn pile_routing_session_isolation_and_ws_relay() {
+    let (addr, state, db_path) = spawn_server(1024, 10).await;
+    let pile_id = "PileTestRoom1234567890";
+
+    // Regular `/` must NOT include pile.js; `/pile` and `/pile/{id}` MUST include it.
+    let home_req = format!(
+        "GET / HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
+    );
+    let home_resp = raw_http(addr, &home_req).await;
+    let (_, home_body) = split_http_response(&home_resp);
+    assert!(!home_body.contains("/pile.js"));
+
+    let pile_idx_req = format!(
+        "GET /pile HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
+    );
+    let pile_idx_resp = raw_http(addr, &pile_idx_req).await;
+    let (pile_idx_headers, pile_idx_body) = split_http_response(&pile_idx_resp);
+    assert!(pile_idx_headers.starts_with("HTTP/1.1 200"));
+    assert!(pile_idx_body.contains("/pile.js"));
+
+    // Invalid pile ID returns 404.
+    let bad_req = format!(
+        "GET /pile/short HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
+    );
+    let bad_resp = raw_http(addr, &bad_req).await;
+    let (bad_headers, _) = split_http_response(&bad_resp);
+    assert!(bad_headers.starts_with("HTTP/1.1 404"));
+
+    // Navigate to `/pile/{pile_id}` and mint a pile session ticket.
+    let nav_req = format!(
+        "GET /pile/{pile_id} HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
+    );
+    let nav_resp = raw_http(addr, &nav_req).await;
+    let (nav_headers, nav_body) = split_http_response(&nav_resp);
+    assert!(nav_headers.starts_with("HTTP/1.1 200"));
+    assert!(nav_body.contains("/pile.js"));
+    let cookie = parse_nav_cookie(nav_headers);
+
+    let sess_req = format!(
+        "POST /pile/session/{pile_id} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nUser-Agent: {BROWSER_UA}\r\nCookie: {cookie}\r\nX-Coopad-Client: 1\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let sess_resp = raw_http(addr, &sess_req).await;
+    let (sess_headers, sess_body) = split_http_response(&sess_resp);
+    assert!(sess_headers.starts_with("HTTP/1.1 200"));
+    let pile_ticket = sess_body.trim().to_string();
+
+    // Pile ticket must NOT work on regular `/ws/{pile_id}`.
+    let bad_ws_url = format!("ws://{addr}/ws/{pile_id}?t={pile_ticket}");
+    let mut bad_ws_req = bad_ws_url.into_client_request().unwrap();
+    bad_ws_req.headers_mut().insert("User-Agent", BROWSER_UA.parse().unwrap());
+    bad_ws_req.headers_mut().insert("Origin", format!("http://{addr}").parse().unwrap());
+    bad_ws_req.headers_mut().insert("Cookie", cookie.parse().unwrap());
+    bad_ws_req.headers_mut().insert("Sec-Fetch-Site", "same-origin".parse().unwrap());
+    bad_ws_req.headers_mut().insert("Sec-Fetch-Mode", "websocket".parse().unwrap());
+    assert!(tokio_tungstenite::connect_async(bad_ws_req).await.is_err());
+
+    // Connect two clients to `/pile/ws/{pile_id}` and verify live relay + `piles` table persistence.
+    let connect_pile_ws = |ticket: String, cookie: String| async move {
+        let ws_url = format!("ws://{addr}/pile/ws/{pile_id}?t={ticket}");
+        let mut req = ws_url.into_client_request().unwrap();
+        req.headers_mut().insert("User-Agent", BROWSER_UA.parse().unwrap());
+        req.headers_mut().insert("Origin", format!("http://{addr}").parse().unwrap());
+        req.headers_mut().insert("Cookie", cookie.parse().unwrap());
+        req.headers_mut().insert("Sec-Fetch-Site", "same-origin".parse().unwrap());
+        req.headers_mut().insert("Sec-Fetch-Mode", "websocket".parse().unwrap());
+        tokio_tungstenite::connect_async(req).await.expect("connect pile ws")
+    };
+
+    let (mut ws_a, _) = connect_pile_ws(pile_ticket.clone(), cookie.clone()).await;
+    let init_a = recv_bin(&mut ws_a).await;
+    assert_eq!(init_a[0], MSG_STATE);
+    assert_eq!(u64::from_be_bytes(init_a[1..9].try_into().unwrap()), 0);
+
+    let (mut ws_b, _) = connect_pile_ws(pile_ticket, cookie).await;
+    let _ = recv_bin(&mut ws_a).await; // PEERS
+    let init_b = recv_bin(&mut ws_b).await;
+    assert_eq!(init_b[0], MSG_STATE);
+
+    let payload = vec![0x42u8; 64];
+    ws_a.send(Message::Binary(make_save_frame(0, &payload).into()))
+        .await
+        .unwrap();
+    let ack = recv_bin(&mut ws_a).await;
+    assert_eq!(ack[0], MSG_ACK);
+    let relay_b = recv_bin(&mut ws_b).await;
+    assert_eq!(relay_b[0], MSG_STATE);
+    assert_eq!(&relay_b[29..], payload.as_slice());
+
+    let _ = ws_a.close(None).await;
+    let _ = ws_b.close(None).await;
+
+    // Must be stored in `piles` table, NOT `pads`.
+    assert!(state.db.load_pad(pile_id.to_string()).await.unwrap().is_none());
+    let rec = state.db.load_pile(pile_id.to_string()).await.unwrap().expect("pile persisted");
+    assert_eq!(rec.version, 1);
+    assert_eq!(rec.ciphertext, payload);
+
+    let stats = database_stats(&db_path).expect("stats with pile");
+    assert_eq!(stats.pad_count, 0);
+    assert_eq!(stats.pile_count, 1);
+    assert_eq!(stats.pile_total_ciphertext_bytes, 64);
+
     let _ = std::fs::remove_file(&db_path);
     let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));

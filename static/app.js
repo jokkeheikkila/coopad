@@ -81,7 +81,11 @@
   const enc = new TextEncoder();
   const dec = new TextDecoder();
 
+  const isPileMode = /^\/pile(?:\/.*)?$/.test(location.pathname);
+
   let padId = "";
+  let activePadKeyB64 = "";
+  let noPadSelected = false;
   let padIdBytes = null;
   let padIdLockBytes = null;
   let cryptoKey = null;
@@ -219,7 +223,9 @@
     }
   }
   function refreshStatus() {
-    if (locked || awaitingPassphrase) {
+    if (noPadSelected) {
+      setStatus("");
+    } else if (locked || awaitingPassphrase) {
       setStatus("Locked");
     } else if (!connected && (hasDisconnected || navigator.onLine === false)) {
       setStatus("Offline");
@@ -229,7 +235,7 @@
   }
 
   function isEditorBlocked() {
-    return locked || awaitingPassphrase;
+    return noPadSelected || locked || awaitingPassphrase;
   }
 
   function currentLockSalt() {
@@ -499,15 +505,26 @@
   let docScale = 1;
   let docSurfaceW = 0;
   let docSurfaceH = 0;
+  let docOverflowW = false;
+  let docOverflowH = false;
   let pinchState = null;
 
   function applyDocScale() {
-    docSurface.style.transform = docScale === 1 ? "" : "scale(" + docScale + ")";
-    if (docSurfaceW > 0 && docSurfaceH > 0) {
-      docSizer.style.width = Math.ceil(docSurfaceW * docScale) + "px";
-      docSizer.style.height = Math.ceil(docSurfaceH * docScale) + "px";
-    }
     const isDefault = Math.abs(docScale - 1) < 0.005;
+    docSurface.style.transform = isDefault ? "" : "scale(" + docScale + ")";
+    if (docSurfaceW > 0 && docSurfaceH > 0) {
+      if (isDefault) {
+        docSurface.style.width = docOverflowW ? docSurfaceW + "px" : "";
+        docSurface.style.height = docOverflowH ? docSurfaceH + "px" : "";
+        docSizer.style.width = docOverflowW ? docSurfaceW + "px" : "";
+        docSizer.style.height = docOverflowH ? docSurfaceH + "px" : "";
+      } else {
+        docSurface.style.width = docSurfaceW + "px";
+        docSurface.style.height = docSurfaceH + "px";
+        docSizer.style.width = Math.ceil(docSurfaceW * docScale) + "px";
+        docSizer.style.height = Math.ceil(docSurfaceH * docScale) + "px";
+      }
+    }
     zoomPill.classList.toggle("show", !isDefault);
     if (!isDefault) zoomPill.textContent = Math.round(docScale * 100) + "%";
   }
@@ -526,16 +543,16 @@
       textW = Math.max(vw, editor.scrollWidth);
       editor.style.width = "";
     }
-    const targetW = Math.max(vw, textW, drawB.maxX);
-    docSurfaceW = targetW;
-    docSurface.style.width = targetW + "px";
+    const neededW = Math.max(textW, drawB.maxX);
+    docOverflowW = neededW > vw;
+    docSurfaceW = Math.max(vw, neededW);
 
     editor.style.height = "1px";
     const textH = Math.max(vh, editor.scrollHeight);
     editor.style.height = "";
-    const targetH = Math.max(vh, textH, drawB.maxY);
-    docSurfaceH = targetH;
-    docSurface.style.height = targetH + "px";
+    const neededH = Math.max(textH, drawB.maxY);
+    docOverflowH = neededH > vh;
+    docSurfaceH = Math.max(vh, neededH);
 
     applyDocScale();
 
@@ -682,6 +699,26 @@
     );
   }
 
+  let saveWaiters = [];
+
+  function resolveAllSaveWaiters() {
+    if (!saveWaiters.length) return;
+    const list = saveWaiters;
+    saveWaiters = [];
+    for (const fn of list) fn();
+  }
+
+  function checkSaveSettled() {
+    if (!saveWaiters.length) return;
+    if (isEditorBlocked() || !connected || !initialized || !ws || ws.readyState !== WebSocket.OPEN) {
+      resolveAllSaveWaiters();
+      return;
+    }
+    if (!inFlight && !dirty && !hasUnsyncedChanges()) {
+      resolveAllSaveWaiters();
+    }
+  }
+
   function scheduleSave(immediate) {
     if (isEditorBlocked()) return;
     dirty = true;
@@ -702,6 +739,7 @@
     }
     if (isEditorBlocked() || !connected || !initialized || !ws || ws.readyState !== WebSocket.OPEN) {
       refreshStatus();
+      checkSaveSettled();
       return;
     }
     if (inFlight) return;
@@ -715,6 +753,7 @@
       !dirty
     ) {
       refreshStatus();
+      checkSaveSettled();
       return;
     }
 
@@ -739,6 +778,7 @@
         inFlightLockSalt = null;
         dirty = true;
         refreshStatus();
+        resolveAllSaveWaiters();
         return;
       }
       const frame = new Uint8Array(9 + ct.length);
@@ -755,7 +795,36 @@
       dirty = true;
       showBanner("Encryption error: " + err.message);
       refreshStatus();
+      resolveAllSaveWaiters();
     }
+  }
+
+  async function drainPendingSave() {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (!padId || isEditorBlocked() || !connected || !initialized || !ws || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    if (!inFlight && (dirty || hasUnsyncedChanges())) {
+      await flushSave();
+    }
+    if (!inFlight && !dirty && !hasUnsyncedChanges()) {
+      return;
+    }
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, 1500);
+      saveWaiters.push(finish);
+      checkSaveSettled();
+    });
   }
 
   function updatePeers(peers) {
@@ -891,6 +960,7 @@
     syncDocSize();
     updateLockBtn();
     refreshStatus();
+    resolveAllSaveWaiters();
     openLockDialog("unlock");
   }
 
@@ -904,6 +974,7 @@
       editor.disabled = true;
       showBanner("Decryption failed: the encryption key in this URL is invalid or corrupted.");
       refreshStatus();
+      resolveAllSaveWaiters();
       return;
     }
 
@@ -995,7 +1066,9 @@
     if (dirty && !inFlight && hasUnsyncedChanges()) {
       flushSave();
     } else {
+      if (!inFlight && !hasUnsyncedChanges()) dirty = false;
       refreshStatus();
+      checkSaveSettled();
     }
   }
 
@@ -1126,6 +1199,7 @@
         } else {
           dirty = false;
           refreshStatus();
+          checkSaveSettled();
         }
       } else if (kind === MSG_ERROR) {
         const msg = dec.decode(buf.subarray(1));
@@ -1137,6 +1211,7 @@
         dirty = hasUnsyncedChanges();
         showBanner("Server: " + msg);
         refreshStatus();
+        resolveAllSaveWaiters();
       }
     };
 
@@ -1155,6 +1230,7 @@
         dirty = true;
       }
       refreshStatus();
+      resolveAllSaveWaiters();
       scheduleReconnect();
     };
     sock.onerror = () => {};
@@ -1322,6 +1398,13 @@
     syncDocSize();
     renderColSel();
   });
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(() => {
+      cachedMetrics = null;
+      syncDocSize();
+      renderColSel();
+    }).observe(stage);
+  }
   editor.addEventListener("focus", () => {
     diagramCtrl.pauseDrawingForText();
   });
@@ -1715,29 +1798,34 @@
   let copyFeedbackTimer = null;
 
   async function sharePadLink() {
+    if (noPadSelected || (isPileMode && (!padId || !activePadKeyB64))) return;
+    const shareUrl =
+      isPileMode && padId && activePadKeyB64
+        ? location.origin + "/" + padId + "#" + activePadKeyB64
+        : location.href;
     const isTouchDevice =
       (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
     if (isTouchDevice && typeof navigator.share === "function") {
       try {
-        await navigator.share({ title: "coopad", url: location.href });
+        await navigator.share({ title: "coopad", url: shareUrl });
         return;
       } catch (err) {
         if (err && err.name === "AbortError") return;
       }
     }
     try {
-      await navigator.clipboard.writeText(location.href);
+      await navigator.clipboard.writeText(shareUrl);
       copyBtn.innerHTML = CHECK_ICON;
-      copyBtn.title = "Link copied!";
+      copyBtn.title = "Pad link copied!";
       if (copyFeedbackTimer) clearTimeout(copyFeedbackTimer);
       copyFeedbackTimer = setTimeout(() => {
         copyBtn.innerHTML = SHARE_ICON;
-        copyBtn.title = "Copy private share link (Alt+S)";
+        copyBtn.title = "Copy pad share link (Alt+S)";
         copyFeedbackTimer = null;
       }, 1400);
     } catch (_) {
-      prompt("Copy this private pad URL:", location.href);
+      prompt("Copy this private pad URL:", shareUrl);
     }
   }
   copyBtn.addEventListener("click", sharePadLink);
@@ -1778,8 +1866,16 @@
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !dialogOpen) {
       const k = e.key.toLowerCase();
       if (k === "n" || e.code === "KeyN") { e.preventDefault(); openNewPad(); return; }
-      if (k === "s" || e.code === "KeyS") { e.preventDefault(); sharePadLink(); return; }
-      if (k === "d" || e.code === "KeyD") { e.preventDefault(); diagramCtrl.toggleDrawMode(); return; }
+      if (k === "s" || e.code === "KeyS") {
+        e.preventDefault();
+        if (!isEditorBlocked()) sharePadLink();
+        return;
+      }
+      if (k === "d" || e.code === "KeyD") {
+        e.preventDefault();
+        if (!isEditorBlocked()) diagramCtrl.toggleDrawMode();
+        return;
+      }
       if (k === "p" || e.code === "KeyP") {
         e.preventDefault();
         if (!isEditorBlocked()) {
@@ -2016,6 +2112,139 @@
     aboutBackdropDown = false;
   });
 
+  let padSwitchSeq = 0;
+
+  function teardownCurrentPad() {
+    connectSeq++;
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (ws) {
+      try {
+        ws.onclose = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.close();
+      } catch (_) {}
+      ws = null;
+    }
+    lockState = null;
+    awaitingPassphrase = false;
+    pendingLockedFrame = null;
+    lastLockedEnv = null;
+    lastSyncedLockSalt = "";
+    if (lockDialog.open) lockDialog.close();
+    setSaveMenuOpen(false);
+    clearColSel();
+    connected = false;
+    hasDisconnected = false;
+    initialized = false;
+    dirty = false;
+    inFlight = false;
+    inFlightText = null;
+    inFlightDrawing = null;
+    inFlightDrawingJson = null;
+    inFlightLockSalt = null;
+    resolveAllSaveWaiters();
+    serverVersion = 0;
+    createdAtSec = 0;
+    updatedAtSec = 0;
+    reconnectDelay = 500;
+    editor.value = "";
+    lastEditorText = "";
+    lastSyncedText = "";
+    drawing = { strokes: [] };
+    drawingJson = '{"strokes":[]}';
+    lastSyncedDrawing = { strokes: [] };
+    lastSyncedDrawingJson = '{"strokes":[]}';
+    remoteHighlights = [];
+    renderHighlights();
+    diagramCtrl.resetSession();
+    updatePadDates(0, 0);
+    updatePeers(1);
+    docScale = 1;
+    stage.scrollLeft = 0;
+    stage.scrollTop = 0;
+    syncDocSize();
+    hideBanner();
+  }
+
+  async function closePadInPile(placeholderText) {
+    const swSeq = ++padSwitchSeq;
+    if (padId && !isEditorBlocked() && (inFlight || dirty || hasUnsyncedChanges() || saveTimer)) {
+      await drainPendingSave();
+    }
+    if (swSeq !== padSwitchSeq) return false;
+    teardownCurrentPad();
+    padId = "";
+    activePadKeyB64 = "";
+    padIdBytes = null;
+    padIdLockBytes = null;
+    cryptoKey = null;
+    noPadSelected = true;
+    locked = false;
+    document.body.classList.add("pile-no-pad");
+    editor.disabled = true;
+    editor.placeholder = placeholderText || "No pad selected. Create a new pad or paste a coopad URL in the pile drawer.";
+    updateLockBtn();
+    refreshStatus();
+    return true;
+  }
+
+  async function openPadInPile(nextId, nextKeyB64) {
+    if (!/^[A-Za-z0-9_-]{16,32}$/.test(nextId)) {
+      throw new Error("invalid pad id");
+    }
+    const keyBytes = fromB64Url(nextKeyB64);
+    if (keyBytes.length !== 32) {
+      throw new Error("invalid pad key");
+    }
+    const swSeq = ++padSwitchSeq;
+    if (padId && !isEditorBlocked() && (inFlight || dirty || hasUnsyncedChanges() || saveTimer)) {
+      await drainPendingSave();
+    }
+    if (swSeq !== padSwitchSeq) return false;
+    const importedKey = await crypto.subtle.importKey(
+      "raw",
+      keyBytes,
+      { name: "AES-GCM" },
+      false,
+      ["encrypt", "decrypt"]
+    );
+    if (swSeq !== padSwitchSeq) return false;
+    teardownCurrentPad();
+    noPadSelected = false;
+    locked = false;
+    document.body.classList.remove("pile-no-pad");
+    padId = nextId;
+    activePadKeyB64 = nextKeyB64;
+    padIdBytes = enc.encode(padId);
+    padIdLockBytes = enc.encode(padId + "|lock");
+    cryptoKey = importedKey;
+    editor.disabled = false;
+    editor.placeholder = DEFAULT_PLACEHOLDER;
+    updateLockBtn();
+    refreshStatus();
+    connect();
+    return true;
+  }
+
+  window.CoopadEditor = {
+    isPileMode,
+    openPad: openPadInPile,
+    closePad: closePadInPile,
+    getActivePadId: () => padId,
+    syncLayout: syncDocSize,
+    randomB64Url,
+    toB64Url,
+    fromB64Url,
+  };
+
   async function init() {
     if (navigator.webdriver) {
       locked = true;
@@ -2029,6 +2258,12 @@
       editor.disabled = true;
       showBanner("Web Crypto API requires HTTPS or localhost. Open via HTTPS to enable end-to-end encryption.");
       refreshStatus();
+      return;
+    }
+
+    if (isPileMode) {
+      document.body.classList.add("pile-mode");
+      await closePadInPile("No pad selected. Create a new pad or paste a coopad URL in the pile drawer.");
       return;
     }
 
@@ -2068,6 +2303,7 @@
     }
 
     padId = pathId;
+    activePadKeyB64 = keyB64;
     padIdBytes = enc.encode(padId);
     padIdLockBytes = enc.encode(padId + "|lock");
     updateLockBtn();

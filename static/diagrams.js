@@ -636,6 +636,19 @@
       render();
     }
 
+    function resetSession() {
+      cancelActiveAction();
+      undoStack.length = 0;
+      pendingDrawRender = false;
+      if (drawOpen || drawTool || selectedStrokeId || colorPickerTool) {
+        drawOpen = false;
+        drawTool = null;
+        colorPickerTool = null;
+        selectedStrokeId = null;
+      }
+      render();
+    }
+
     function handleKeydown(e) {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === "z" || e.code === "KeyZ")) {
         if (undoStack.length) {
@@ -822,7 +835,7 @@
     initToolbar();
     drawBtn.addEventListener("click", toggleDrawMode);
 
-    return { render, toggleDrawMode, pauseDrawingForText, exitDrawMode, cancelActiveAction, handleKeydown };
+    return { render, toggleDrawMode, pauseDrawingForText, exitDrawMode, cancelActiveAction, resetSession, handleKeydown };
   }
 
   window.CoopadDiagrams = {
