@@ -222,13 +222,13 @@
   const SVG_TOOLS = new Set(SVG_TOOL_DEFS.map((t) => t.id));
 
   const ASCII_BOX_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="14" rx="1"/></svg>';
-  const ASCII_LINE_STRAIGHT_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="20" x2="20" y2="4"/></svg>';
-  const ASCII_ARROW_STRAIGHT_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="20" x2="20" y2="4"/><polyline points="11 4 20 4 20 13"/></svg>';
+  const ASCII_LINE_STRAIGHT_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6v12h14"/></svg>';
+  const ASCII_ARROW_STRAIGHT_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5v12h14"/><polyline points="14 12 19 17 14 22"/></svg>';
   const ASCII_MOVE_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M12 8v8M8 12h8"/></svg>';
   const UNDO_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
 
-  const MINI_LINE_STRAIGHT_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="4" y1="20" x2="20" y2="4"/></svg>';
-  const MINI_ARROW_STRAIGHT_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="20" x2="20" y2="4"/><polyline points="11 4 20 4 20 13"/></svg>';
+  const MINI_LINE_STRAIGHT_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6v12h14"/></svg>';
+  const MINI_ARROW_STRAIGHT_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5v12h14"/><polyline points="14 12 19 17 14 22"/></svg>';
 
   const COLOR_DEFS = [
     { id: "default", title: "Default (text color)" },
@@ -238,8 +238,8 @@
   ];
 
   const CONNECTOR_DEFS = [
-    { id: "arrow", title: "Straight or 45° diagonal arrow", html: MINI_ARROW_STRAIGHT_SVG + "<span>Arrow</span>" },
-    { id: "line", title: "Straight or 45° diagonal line", html: MINI_LINE_STRAIGHT_SVG + "<span>Line</span>" },
+    { id: "line", title: "Straight or L-shaped line", html: MINI_LINE_STRAIGHT_SVG + "<span>Line</span>" },
+    { id: "arrow", title: "Straight or L-shaped arrow", html: MINI_ARROW_STRAIGHT_SVG + "<span>Arrow</span>" },
   ];
 
   function createDiagramController(opts) {
@@ -255,6 +255,7 @@
       asciiBar,
       asciiToolsEl,
       asciiBtn,
+      textBtn,
       randomId,
       isLocked,
       getDrawing,
@@ -308,10 +309,10 @@
         const v = localStorage.getItem(ASCII_CONNECTOR_KEY) || "";
         if (v === "arrow" || v === "line") return v;
       } catch (_) {}
-      return fallbackTool === "ascii-line" ? "line" : "arrow";
+      return fallbackTool === "ascii-arrow" ? "arrow" : "line";
     }
     function saveAsciiConnector(kind) {
-      try { localStorage.setItem(ASCII_CONNECTOR_KEY, kind === "line" ? "line" : "arrow"); } catch (_) {}
+      try { localStorage.setItem(ASCII_CONNECTOR_KEY, kind === "arrow" ? "arrow" : "line"); } catch (_) {}
     }
 
     const savedTool = loadDrawTool();
@@ -359,6 +360,10 @@
       return Boolean(asciiOpen && !isLocked() && ASCII_TOOLS.has(drawTool));
     }
 
+    function isModeActive() {
+      return Boolean(!isLocked() && (drawOpen || asciiOpen));
+    }
+
     function isCellInRect(row, col, rect) {
       return Boolean(
         rect &&
@@ -402,13 +407,6 @@
       if (undoStack.length > MAX_UNDO) undoStack.shift();
     }
 
-    function pushAsciiUndo(before, after) {
-      if (typeof before === "string" && typeof after === "string" && before !== after) {
-        pushUndo({ kind: "ascii", before, after });
-        renderToolbar();
-      }
-    }
-
     function commitAreaLift() {
       if (!areaSession || !areaSession.lifted) return false;
       const { baseText, previewText } = areaSession;
@@ -420,9 +418,6 @@
       let committed = false;
       if (typeof baseText === "string" && typeof previewText === "string" && previewText !== baseText) {
         committed = opts.onAsciiCommit ? Boolean(opts.onAsciiCommit(baseText, previewText)) : false;
-        if (committed) {
-          pushUndo({ kind: "ascii", before: baseText, after: previewText });
-        }
       } else if (opts.onAsciiCancel) {
         opts.onAsciiCancel();
       }
@@ -480,7 +475,7 @@
       }
     }
 
-    function undoLastAction() {
+    function undoAsciiAction() {
       if (isLocked()) return false;
       openPickerTool = null;
       if (areaSession && areaSession.lifted) {
@@ -489,30 +484,44 @@
         renderToolbar();
         return true;
       }
+      const ok = opts.onUndoAscii ? Boolean(opts.onUndoAscii()) : false;
+      if (ok && areaSession) {
+        clearAreaSession(false);
+      }
+      renderToolbar();
+      return ok;
+    }
+
+    function redoAsciiAction() {
+      if (isLocked()) return false;
+      openPickerTool = null;
+      if (areaSession && areaSession.lifted) return false;
+      const ok = opts.onRedoAscii ? Boolean(opts.onRedoAscii()) : false;
+      if (ok && areaSession) {
+        clearAreaSession(false);
+      }
+      renderToolbar();
+      return ok;
+    }
+
+    function undoLastAction() {
+      if (isLocked()) return false;
+      openPickerTool = null;
       if (!undoStack.length) return false;
       const dr = getDrawing();
       let applied = false;
-      let appliedSvg = false;
       while (undoStack.length) {
         const entry = undoStack.pop();
-        if (entry && entry.kind === "ascii") {
-          const ok = opts.onUndoAscii ? Boolean(opts.onUndoAscii(entry)) : false;
-          if (ok) {
-            if (areaSession) clearAreaSession(false);
-            applied = true;
-            break;
-          }
-        } else if (applyUndoEntry(dr, entry)) {
+        if (applyUndoEntry(dr, entry)) {
           if (entry.kind === "add" && selectedStrokeId === entry.id) {
             selectedStrokeId = null;
           }
           applied = true;
-          appliedSvg = true;
           break;
         }
       }
       renderToolbar();
-      if (appliedSvg) {
+      if (applied) {
         renderSvgOnly();
         onMutated();
       }
@@ -625,7 +634,7 @@
       return sep;
     }
 
-    function createUndoButton(titleText) {
+    function createUndoButton(titleText, onClick) {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "diag-btn";
@@ -634,7 +643,7 @@
       b.innerHTML = UNDO_SVG;
       b.addEventListener("click", (ev) => {
         if (ev.stopPropagation) ev.stopPropagation();
-        undoLastAction();
+        onClick();
       });
       return b;
     }
@@ -737,7 +746,7 @@
     }
 
     function appendAsciiConnectorButton() {
-      const title = "Text arrow or line (drag on grid to draw, click again for arrow/line)";
+      const title = "Text line or arrow (drag on grid to draw, click again for line/arrow)";
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "diag-btn";
@@ -818,7 +827,7 @@
 
       for (const td of SVG_TOOL_DEFS) {
         if (td.id === "eraser") {
-          undoBtn = createUndoButton("Undo last drawing action (Ctrl+Z)");
+          undoBtn = createUndoButton("Undo last drawing action (Ctrl+Z)", undoLastAction);
           drawToolsEl.appendChild(undoBtn);
         }
         appendSvgToolButton(td);
@@ -830,10 +839,10 @@
         appendAsciiConnectorButton();
         appendAsciiPlainButton(
           "ascii-move",
-          "Select & move 2D text area (drag to select, drag inside or press Arrows to move, Enter to apply, Esc to cancel)",
+          "Select & move text area (drag to select, drag inside or press Arrows to move, Enter to apply, Esc to cancel)",
           ASCII_MOVE_SVG
         );
-        asciiUndoBtn = createUndoButton("Undo last diagram action (Ctrl+Z)");
+        asciiUndoBtn = createUndoButton("Undo last text or diagram edit (Ctrl+Z)", undoAsciiAction);
         asciiToolsEl.appendChild(asciiUndoBtn);
         asciiToolsEl.appendChild(createSepEl());
       }
@@ -862,6 +871,11 @@
       }
       if (asciiBar) {
         asciiBar.classList.toggle("open", effectiveAsciiOpen);
+      }
+      if (textBtn) {
+        const textActive = !blocked && !effectiveDrawOpen && !effectiveAsciiOpen;
+        textBtn.classList.toggle("active", textActive);
+        textBtn.setAttribute("aria-pressed", String(textActive));
       }
       drawSvg.classList.toggle("draw-open", effectiveDrawOpen);
       drawSvg.classList.toggle("placing", isDrawingTool || isEraser || isAsciiTool);
@@ -912,10 +926,8 @@
         cb.classList.toggle("active", active);
         cb.setAttribute("aria-pressed", String(active));
       }
-      const hasPendingNudge = Boolean(areaSession && areaSession.lifted);
-      const undoDisabled = blocked || (undoStack.length === 0 && !hasPendingNudge);
-      if (undoBtn) undoBtn.disabled = undoDisabled;
-      if (asciiUndoBtn) asciiUndoBtn.disabled = undoDisabled;
+      if (undoBtn) undoBtn.disabled = blocked || undoStack.length === 0;
+      if (asciiUndoBtn) asciiUndoBtn.disabled = blocked;
     }
 
     function createArrowHeadEl(p1, p2, colorVar, strokeWidth) {
@@ -1268,11 +1280,21 @@
       const mod = Boolean(e.ctrlKey || e.metaKey);
       const key = e.key || "";
       if (mod && !e.altKey && !e.shiftKey && (key.toLowerCase() === "z" || e.code === "KeyZ")) {
-        if (undoStack.length || (areaSession && areaSession.lifted)) {
+        if (asciiOpen) {
           if (e.preventDefault) e.preventDefault();
-          undoLastAction();
+          undoAsciiAction();
           return true;
         }
+        if (drawOpen) {
+          if (e.preventDefault) e.preventDefault();
+          if (undoStack.length) undoLastAction();
+          return true;
+        }
+      }
+      if ((asciiOpen || drawOpen) && mod && !e.altKey && ((e.shiftKey && (key.toLowerCase() === "z" || e.code === "KeyZ")) || (!e.shiftKey && (key.toLowerCase() === "y" || e.code === "KeyY")))) {
+        if (e.preventDefault) e.preventDefault();
+        if (asciiOpen) redoAsciiAction();
+        return true;
       }
 
       if (asciiOpen && drawTool === "ascii-move" && areaSession && areaSession.rect && !activeDrawAction) {
@@ -1327,8 +1349,8 @@
           const rectToClear = areaSession.rect;
           const before = opts.getText ? String(opts.getText()) : "";
           const after = ascii.clearArea(before, rectToClear);
-          if (after !== before && opts.onAsciiCommit && opts.onAsciiCommit(before, after)) {
-            pushUndo({ kind: "ascii", before, after });
+          if (after !== before && opts.onAsciiCommit) {
+            opts.onAsciiCommit(before, after);
           }
           clearAreaSession(false);
           renderToolbar();
@@ -1576,10 +1598,7 @@
       activeDrawAction = null;
       if (act.kind === "ascii-shape") {
         if (act.previewText !== act.baseText) {
-          const committed = opts.onAsciiCommit ? Boolean(opts.onAsciiCommit(act.baseText, act.previewText)) : false;
-          if (committed) {
-            pushUndo({ kind: "ascii", before: act.baseText, after: act.previewText });
-          }
+          if (opts.onAsciiCommit) opts.onAsciiCommit(act.baseText, act.previewText);
         } else if (opts.onAsciiCancel) {
           opts.onAsciiCancel();
         }
@@ -1598,7 +1617,8 @@
       }
       if (act.kind === "ascii-area-drag") {
         drawSvg.classList.remove("ascii-move-dragging");
-        commitAreaLift();
+        syncAreaOverlay();
+        renderToolbar();
         const cell = readCellFromPoint(ev.clientX, ev.clientY);
         drawSvg.classList.toggle("ascii-move-hover", Boolean(areaSession && isCellInRect(cell.row, cell.col, areaSession.rect)));
         if (pendingDrawRender) {
@@ -1700,6 +1720,13 @@
     renderToolbar();
     drawBtn.addEventListener("click", toggleDrawMode);
     if (asciiBtn) asciiBtn.addEventListener("click", toggleAsciiMode);
+    if (textBtn) {
+      textBtn.addEventListener("click", () => {
+        if (isLocked()) return;
+        exitDrawMode();
+        if (editor && editor.focus) editor.focus();
+      });
+    }
 
     return {
       render,
@@ -1710,9 +1737,10 @@
       cancelActiveAction,
       resetSession,
       handleKeydown,
-      pushAsciiUndo,
       undoLastAction,
+      undoAsciiAction,
       isAsciiToolActive,
+      isModeActive,
     };
   }
 

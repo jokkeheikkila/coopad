@@ -253,7 +253,7 @@ html, body {
   max-width: calc(100vw - 24px);
   z-index: 10;
 }
-#draw-bar, #ascii-bar {
+#draw-bar, #ascii-bar, #text-bar {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -511,6 +511,7 @@ html, body {
 body.read-only:not(.pile-no-pad) .ro-wrap { display: inline-flex; }
 body.read-only #draw-bar,
 body.read-only #ascii-bar,
+body.read-only #text-bar,
 body.read-only #lock-btn {
   display: none;
 }
@@ -847,7 +848,7 @@ dialog a:hover { text-decoration: underline; }
 }
 @media (max-width: 600px) and (pointer: coarse) {
   #dock { right: 10px; bottom: 14px; gap: 6px; }
-  #bar, #draw-bar, #ascii-bar { gap: 6px; padding: 6px 10px; font-size: 13px; }
+  #bar, #draw-bar, #ascii-bar, #text-bar { gap: 6px; padding: 6px 10px; font-size: 13px; }
   .diag-btn { padding: 5px 6px; }
 }
 
@@ -861,8 +862,12 @@ body.pile-mode #new-btn {
 body.pile-no-pad #stage {
   overflow: hidden;
 }
+#wrap-btn {
+  display: none;
+}
 body.pile-no-pad #draw-bar,
 body.pile-no-pad #ascii-bar,
+body.pile-no-pad #text-bar,
 body.pile-no-pad #peers-wrap,
 body.pile-no-pad #peers-wrap + .sep,
 body.pile-no-pad #wrap-btn,

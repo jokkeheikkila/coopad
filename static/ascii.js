@@ -136,9 +136,40 @@
     return row;
   }
 
-  function setCell(grid, touchedRows, r, c, ch) {
+  function isDiagramChar(ch, style) {
+    if (!ch || ch === " ") return false;
+    if (existingMaskForStyle(ch, style) !== 0) return true;
+    if (style === "unicode") {
+      return ch === "►" || ch === "◄" || ch === "▲" || ch === "▼";
+    }
+    return false;
+  }
+
+  function isWrittenText(ch, style) {
+    return Boolean(ch) && ch !== " " && !isDiagramChar(ch, style);
+  }
+
+  function insertShiftingText(row, c, ch, style) {
+    row.splice(c, 0, ch);
+    // If an existing diagram sits to the right with a space buffer before it,
+    // absorb 1 space so existing diagrams stay vertically aligned.
+    for (let i = c + 1; i < row.length; i++) {
+      if (isDiagramChar(row[i], style)) {
+        if (i > c + 1 && row[i - 1] === " ") {
+          row.splice(i - 1, 1);
+        }
+        break;
+      }
+    }
+  }
+
+  function setCell(grid, touchedRows, r, c, ch, style) {
     const row = ensureCell(grid, r, c);
-    row[c] = ch;
+    if (style && isWrittenText(row[c], style)) {
+      insertShiftingText(row, c, ch, style);
+    } else {
+      row[c] = ch;
+    }
     touchedRows.add(r);
   }
 
@@ -191,11 +222,17 @@
   function applyMasksToGrid(grid, touchedRows, maskRows, style) {
     for (const [r, rowMap] of maskRows.entries()) {
       touchedRows.add(r);
-      for (const [c, addedMask] of rowMap.entries()) {
+      const cols = Array.from(rowMap.entries()).sort((a, b) => a[0] - b[0]);
+      for (const [c, addedMask] of cols) {
         const row = ensureCell(grid, r, c);
-        const existing = existingMaskForStyle(row[c], style);
-        const combined = existing | addedMask;
-        row[c] = style === "ascii" ? maskToAscii(combined) : MASK_TO_UNICODE[combined];
+        if (isWrittenText(row[c], style)) {
+          const ch = style === "ascii" ? maskToAscii(addedMask) : MASK_TO_UNICODE[addedMask];
+          insertShiftingText(row, c, ch, style);
+        } else {
+          const existing = existingMaskForStyle(row[c], style);
+          const combined = existing | addedMask;
+          row[c] = style === "ascii" ? maskToAscii(combined) : MASK_TO_UNICODE[combined];
+        }
       }
     }
   }
@@ -274,6 +311,10 @@
     }
 
     const st = normalizeStyle(styleOrOpts);
+    const elbowPref =
+      styleOrOpts && typeof styleOrOpts === "object" && (styleOrOpts.elbow === "hv" || styleOrOpts.elbow === "vh")
+        ? styleOrOpts.elbow
+        : "auto";
     const grid = textToGrid(normText);
     const touchedRows = new Set();
     const maskRows = new Map();
@@ -283,69 +324,46 @@
     const adr = Math.abs(dr);
     const adc = Math.abs(dc);
 
-    let endR = tr;
-    let endC = tc;
-    let isDiagonal = false;
-    let diagSteps = 0;
-
-    if (adr === 0 || adc / adr > 2.4142) {
-      endR = sr;
-      endC = tc;
-    } else if (adc === 0 || adr / adc > 2.4142) {
-      endR = tr;
-      endC = sc;
-    } else {
-      isDiagonal = true;
-      const signR = Math.sign(dr);
-      const signC = Math.sign(dc);
-      let steps = Math.max(1, Math.round((adr + adc) / 2));
-      if (signR < 0) steps = Math.min(steps, sr);
-      if (signC < 0) steps = Math.min(steps, sc);
-      diagSteps = Math.max(1, steps);
-      endR = sr + signR * diagSteps;
-      endC = sc + signC * diagSteps;
-    }
-
-    const stepR = Math.sign(endR - sr);
-    const stepC = Math.sign(endC - sc);
-
-    if (isDiagonal) {
-      const diagChar = stepR === stepC ? "\\" : "/";
+    // Straight horizontal or vertical segment
+    if (sr === tr || sc === tc) {
+      const stepR = Math.sign(dr);
+      const stepC = Math.sign(dc);
       if (withArrow) {
-        const endCh = endR < grid.length && endC < grid[endR].length ? grid[endR][endC] : " ";
+        const endCh = tr < grid.length && tc < grid[tr].length ? grid[tr][tc] : " ";
         const stop = isPerpendicularWall(endCh, stepR, stepC);
-        const lastDiagIdx = stop ? diagSteps - 2 : diagSteps - 1;
-        const tipIdx = stop ? diagSteps - 1 : diagSteps;
-        for (let i = 0; i <= lastDiagIdx; i++) {
-          setCell(grid, touchedRows, sr + stepR * i, sc + stepC * i, diagChar);
-        }
-        setCell(
-          grid,
-          touchedRows,
-          sr + stepR * tipIdx,
-          sc + stepC * tipIdx,
-          arrowheadForStep(stepR, stepC, st)
-        );
+        const tipR = stop ? tr - stepR : tr;
+        const tipC = stop ? tc - stepC : tc;
+
+        addOrthogonalSegment(maskRows, sr, sc, tipR, tipC);
+        applyMasksToGrid(grid, touchedRows, maskRows, st);
+        setCell(grid, touchedRows, tipR, tipC, arrowheadForStep(stepR, stepC, st), st);
       } else {
-        for (let i = 0; i <= diagSteps; i++) {
-          setCell(grid, touchedRows, sr + stepR * i, sc + stepC * i, diagChar);
-        }
+        addOrthogonalSegment(maskRows, sr, sc, tr, tc);
+        applyMasksToGrid(grid, touchedRows, maskRows, st);
       }
       return gridToText(grid, touchedRows);
     }
 
-    // Single orthogonal segment (sr, sc) -> (endR, endC)
-    if (withArrow) {
-      const endCh = endR < grid.length && endC < grid[endR].length ? grid[endR][endC] : " ";
-      const stop = isPerpendicularWall(endCh, stepR, stepC);
-      const tipR = stop ? endR - stepR : endR;
-      const tipC = stop ? endC - stepC : endC;
+    // L-shaped orthogonal elbow (horizontal-then-vertical or vertical-then-horizontal)
+    const horizontalFirst = elbowPref === "hv" || (elbowPref === "auto" && adc >= adr);
+    const midR = horizontalFirst ? sr : tr;
+    const midC = horizontalFirst ? tc : sc;
+    const stepR = Math.sign(tr - midR);
+    const stepC = Math.sign(tc - midC);
 
-      addOrthogonalSegment(maskRows, sr, sc, tipR, tipC);
+    if (withArrow) {
+      const endCh = tr < grid.length && tc < grid[tr].length ? grid[tr][tc] : " ";
+      const stop = isPerpendicularWall(endCh, stepR, stepC);
+      const tipR = stop ? tr - stepR : tr;
+      const tipC = stop ? tc - stepC : tc;
+
+      addOrthogonalSegment(maskRows, sr, sc, midR, midC);
+      addOrthogonalSegment(maskRows, midR, midC, tipR, tipC);
       applyMasksToGrid(grid, touchedRows, maskRows, st);
-      setCell(grid, touchedRows, tipR, tipC, arrowheadForStep(stepR, stepC, st));
+      setCell(grid, touchedRows, tipR, tipC, arrowheadForStep(stepR, stepC, st), st);
     } else {
-      addOrthogonalSegment(maskRows, sr, sc, endR, endC);
+      addOrthogonalSegment(maskRows, sr, sc, midR, midC);
+      addOrthogonalSegment(maskRows, midR, midC, tr, tc);
       applyMasksToGrid(grid, touchedRows, maskRows, st);
     }
 

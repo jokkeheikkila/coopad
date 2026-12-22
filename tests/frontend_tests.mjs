@@ -799,7 +799,7 @@ async function makeKey() {
   );
 }
 
-// 14. CoopadAscii drawLine & drawArrow: Straight/Diagonal and Smart Box-Wall Stop.
+// 14. CoopadAscii drawLine & drawArrow: Straight/L-shaped Elbow and Smart Box-Wall Stop.
 {
   // Degenerate zero-length drag is a no-op.
   assert.equal(ascii.drawLine("abc", 1, 1, 1, 1, "unicode"), "abc");
@@ -816,22 +816,30 @@ async function makeKey() {
   crossAscii = ascii.drawLine(crossAscii, 0, 2, 2, 2, "ascii");
   assert.equal(crossAscii, "  |\n--+--\n  |");
 
-  // 45° diagonal lines (/ and \) and diagonal arrows.
+  // L-shaped orthogonal elbow lines & arrows (no 45° diagonals).
   assert.equal(
-    ascii.drawLine("", 0, 0, 3, 3, "unicode"),
-    "\\\n \\\n  \\\n   \\"
+    ascii.drawLine("", 0, 0, 2, 3, "unicode"),
+    "───┐\n   │\n   │"
   );
   assert.equal(
-    ascii.drawLine("", 0, 3, 3, 0, "ascii"),
-    "   /\n  /\n /\n/"
+    ascii.drawLine("", 0, 0, 3, 2, "unicode"),
+    "│\n│\n│\n└──"
   );
   assert.equal(
-    ascii.drawArrow("", 0, 0, 2, 2, "unicode"),
-    "\\\n \\\n  ►"
+    ascii.drawLine("", 0, 3, 2, 0, "ascii"),
+    "+---\n|\n|"
   );
   assert.equal(
-    ascii.drawArrow("", 0, 2, 2, 0, "ascii"),
-    "  /\n /\n<"
+    ascii.drawArrow("", 0, 0, 2, 3, "unicode"),
+    "───┐\n   │\n   ▼"
+  );
+  assert.equal(
+    ascii.drawArrow("", 0, 0, 3, 2, "unicode"),
+    "│\n│\n│\n└─►"
+  );
+  assert.equal(
+    ascii.drawArrow("", 0, 2, 3, 0, "ascii"),
+    "  |\n  |\n  |\n<-+"
   );
 
   // Cardinal straight arrows in Unicode and Classic ASCII.
@@ -904,6 +912,32 @@ async function makeKey() {
       "  ▲",
       "  │",
     ].join("\n")
+  );
+  // Drawing a box, line, or arrow over written text shifts colliding text right instead of overwriting it.
+  assert.equal(
+    ascii.drawBox("Hello world", 0, 0, 2, 5, "unicode"),
+    [
+      "┌────┐Hello world",
+      "│    │",
+      "└────┘",
+    ].join("\n")
+  );
+  assert.equal(
+    ascii.drawBox("\nServer", 0, 0, 2, 7, "unicode"),
+    [
+      "┌──────┐",
+      "│Server│",
+      "└──────┘",
+    ].join("\n")
+  );
+  assert.equal(ascii.drawLine("Hello", 0, 0, 0, 3, "unicode"), "────Hello");
+  assert.equal(ascii.drawArrow("Hello", 0, 0, 0, 3, "unicode"), "───►Hello");
+  assert.equal(ascii.drawArrow("Hello\nWorld", 0, 0, 1, 0, "unicode"), "│Hello\n▼World");
+  assert.equal(ascii.drawLine("Hello\nWorld", 0, 0, 1, 2, "unicode"), "──┐Hello\nWo│rld");
+  // Existing diagram to the right stays aligned when a space buffer can absorb the shift.
+  assert.equal(
+    ascii.drawLine("Hello   ┌──┐", 0, 0, 1, 0, "unicode"),
+    "│Hello  ┌──┐\n│"
   );
 }
 
@@ -1205,7 +1239,7 @@ async function makeKey() {
       assert.equal(lbl.includes("select"), false);
     }
 
-    // #ascii-tools has Box, combined Line/Arrow connector (2-option Arrow/Line popover, NO ASCII style switch), Area Move, Undo, and '·'.
+    // #ascii-tools has Box, combined Line/Arrow connector (2-option Line/Arrow popover, Line default, NO ASCII style switch), Area Move, Undo, and '·'.
     assert.equal(asciiToolsEl.children.length, 5);
     assert.equal(asciiToolsEl.children[0].tagName, "BUTTON"); // Box
     assert.equal(asciiToolsEl.children[1].className, "diag-tool-wrap"); // Connector wrap
@@ -1213,8 +1247,10 @@ async function makeKey() {
     assert.equal(connectorPopover.className, "ascii-popover");
     assert.deepEqual(
       connectorPopover.children.map((b) => b.dataset.connector),
-      ["arrow", "line"]
+      ["line", "arrow"]
     );
+    assert.equal(connectorPopover.children[0].classList.contains("active"), true);
+    assert.equal(connectorPopover.children[1].classList.contains("active"), false);
     assert.equal(asciiToolsEl.children[2].tagName, "BUTTON"); // Area Move
     assert.equal(asciiToolsEl.children[3].tagName, "BUTTON"); // Undo
     assert.equal(asciiToolsEl.children[4].className, "sep");
@@ -1300,32 +1336,43 @@ async function makeKey() {
       ["coopad-draw-tool", "pen"],
     ]);
     const dr = { strokes: [] };
-    const asciiUndos = [];
+    let asciiUndoCalls = 0;
+    let editorFocused = false;
     let idSeq = 0;
+    const editor = makeEl("textarea");
+    editor.focus = () => { editorFocused = true; };
     const drawSvg = makeEl("svg");
+    const drawBar = makeEl("div");
+    const asciiBar = makeEl("div");
+    const textBtn = makeEl("button");
     const ctrl = domWin.CoopadDiagrams.createDiagramController({
       stage: makeEl("div"),
       docSurface: makeEl("div"),
-      editor: makeEl("textarea"),
+      editor,
       drawSvg,
       drawWorld: makeEl("g"),
-      drawBar: makeEl("div"),
+      drawBar,
       drawToolsEl: makeEl("span"),
       drawBtn: makeEl("button"),
-      asciiBar: makeEl("div"),
+      asciiBar,
       asciiToolsEl: makeEl("span"),
       asciiBtn: makeEl("button"),
+      textBtn,
       randomId: (p) => p + "_" + (++idSeq),
       isLocked: () => false,
       getDrawing: () => dr,
       onMutated: () => {},
       onLayoutChange: () => {},
-      onUndoAscii: (entry) => {
-        asciiUndos.push(entry);
+      onUndoAscii: () => {
+        asciiUndoCalls++;
         return true;
       },
       onEnsureNoWrap: () => {},
     });
+
+    // Draw mode is open, so T pill is inactive.
+    assert.equal(textBtn.classList.contains("active"), false);
+    assert.equal(textBtn.getAttribute("aria-pressed"), "false");
 
     // 1) Draw a freehand SVG pen stroke (pushes { kind: "add", id } onto undoStack).
     drawSvg.dispatch("pointerdown", {
@@ -1353,21 +1400,23 @@ async function makeKey() {
     });
     assert.equal(dr.strokes.length, 1);
 
-    // 2) Push an ASCII diagram edit onto the same unified undo stack.
-    ctrl.pushAsciiUndo("before", "after");
-
-    // 3) First undoLastAction() undoes the ASCII edit via onUndoAscii without removing the SVG stroke.
-    assert.equal(ctrl.undoLastAction(), true);
-    assert.deepEqual(asciiUndos, [{ kind: "ascii", before: "before", after: "after" }]);
+    // 2) Native ASCII undo delegates to onUndoAscii without touching SVG strokes.
+    assert.equal(ctrl.undoAsciiAction(), true);
+    assert.equal(asciiUndoCalls, 1);
     assert.equal(dr.strokes.length, 1);
 
-    // 4) Second undoLastAction() undoes the earlier SVG pen stroke.
+    // 3) SVG undo removes the pen stroke and empties the SVG undo stack.
     assert.equal(ctrl.undoLastAction(), true);
     assert.equal(dr.strokes.length, 0);
-    assert.equal(asciiUndos.length, 1);
-
-    // 5) Stack is now empty.
     assert.equal(ctrl.undoLastAction(), false);
+
+    // 4) Clicking the T pill exits drawing mode, activates T pill, and focuses editor.
+    textBtn.dispatch("click", {});
+    assert.equal(drawBar.classList.contains("open"), false);
+    assert.equal(asciiBar.classList.contains("open"), false);
+    assert.equal(textBtn.classList.contains("active"), true);
+    assert.equal(textBtn.getAttribute("aria-pressed"), "true");
+    assert.equal(editorFocused, true);
   }
 }
 

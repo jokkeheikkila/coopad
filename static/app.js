@@ -42,6 +42,7 @@
   const asciiBar = document.getElementById("ascii-bar");
   const asciiToolsEl = document.getElementById("ascii-tools");
   const asciiBtn = document.getElementById("ascii-btn");
+  const textBtn = document.getElementById("text-btn");
   const aboutDatesEl = document.getElementById("about-dates");
   const statusWrap = document.getElementById("status-wrap");
   const statusEl = document.getElementById("status");
@@ -663,14 +664,20 @@
       editor.style.width = "1px";
       textW = Math.max(vw, editor.scrollWidth);
       editor.style.width = "";
+      if (asciiPreviewState) {
+        textW = Math.max(textW, backdropInner.scrollWidth);
+      }
     }
     const neededW = Math.max(textW, drawB.maxX);
     docOverflowW = neededW > vw;
     docSurfaceW = Math.max(vw, neededW);
 
     editor.style.height = "1px";
-    const textH = Math.max(vh, editor.scrollHeight);
+    let textH = Math.max(vh, editor.scrollHeight);
     editor.style.height = "";
+    if (asciiPreviewState) {
+      textH = Math.max(textH, backdropInner.scrollHeight);
+    }
     const neededH = Math.max(textH, drawB.maxY);
     docOverflowH = neededH > vh;
     docSurfaceH = Math.max(vh, neededH);
@@ -683,13 +690,13 @@
   }
 
   function renderHighlights() {
-    if (!remoteHighlights.length) {
+    if (!remoteHighlights.length && !asciiPreviewState) {
       backdrop.classList.remove("show");
       editor.classList.remove("has-highlights");
       backdropInner.textContent = "";
       return;
     }
-    const text = editor.value;
+    const text = asciiPreviewState ? asciiPreviewState.previewText : editor.value;
     const frag = document.createDocumentFragment();
     let cursor = 0;
     for (const h of remoteHighlights) {
@@ -984,12 +991,14 @@
     if (!asciiPreviewState) {
       asciiPreviewState = {
         baseText,
+        previewText,
         baseHighlights: cloneHighlightList(remoteHighlights),
       };
+    } else {
+      asciiPreviewState.previewText = previewText;
     }
     const prevLeft = stage.scrollLeft;
     const prevTop = stage.scrollTop;
-    editor.value = previewText;
     if (asciiPreviewState.baseHighlights.length) {
       remoteHighlights = shiftHighlights(
         cloneHighlightList(asciiPreviewState.baseHighlights),
@@ -1009,7 +1018,6 @@
     if (!asciiPreviewState) return;
     const prevLeft = stage.scrollLeft;
     const prevTop = stage.scrollTop;
-    editor.value = asciiPreviewState.baseText;
     remoteHighlights = asciiPreviewState.baseHighlights;
     asciiPreviewState = null;
     renderHighlights();
@@ -1026,39 +1034,69 @@
       remoteHighlights = asciiPreviewState.baseHighlights;
       asciiPreviewState = null;
     }
-    if (editor.value !== baseText) {
-      editor.value = baseText;
-    }
-    if (finalText === baseText) {
+    const curr = editor.value;
+    if (finalText === curr) {
       renderHighlights();
       syncDocSize();
       if (stage.scrollLeft !== prevLeft) stage.scrollLeft = prevLeft;
       if (stage.scrollTop !== prevTop) stage.scrollTop = prevTop;
       return false;
     }
-    const [prefix, suffix] = diffBounds(baseText, finalText);
+    const [prefix, suffix] = diffBounds(curr, finalText);
     const ins = finalText.slice(prefix, finalText.length - suffix);
     const caret = prefix + ins.length;
     suppressFocusPause = true;
     try {
-      replaceRange(prefix, baseText.length - suffix, ins, caret, caret);
+      replaceRange(prefix, curr.length - suffix, ins, caret, caret);
       if (!wasFocused) editor.blur();
     } finally {
       suppressFocusPause = false;
     }
+    renderHighlights();
     if (stage.scrollLeft !== prevLeft) stage.scrollLeft = prevLeft;
     if (stage.scrollTop !== prevTop) stage.scrollTop = prevTop;
     return true;
   }
 
-  function onUndoAscii(entry) {
-    if (!entry || typeof entry.before !== "string" || typeof entry.after !== "string") return false;
+  function runNativeEditorCommand(cmd) {
+    if (isEditorBlocked()) return false;
     if (asciiPreviewState) onAsciiCancel();
-    const curr = editor.value;
-    const target = curr === entry.after ? entry.before : mergeThreeWay(entry.after, entry.before, curr);
-    if (target === curr) return false;
     clearColSel();
-    return onAsciiCommit(curr, target);
+    const prevLeft = stage.scrollLeft;
+    const prevTop = stage.scrollTop;
+    const wasFocused = document.activeElement === editor;
+    const before = editor.value;
+    suppressFocusPause = true;
+    try {
+      editor.focus();
+      document.execCommand(cmd);
+      if (!wasFocused) editor.blur();
+    } catch (_) {
+      return false;
+    } finally {
+      suppressFocusPause = false;
+    }
+    const after = editor.value;
+    if (after !== lastEditorText) {
+      if (remoteHighlights.length) {
+        remoteHighlights = shiftHighlights(remoteHighlights, lastEditorText, after);
+        renderHighlights();
+      }
+      lastEditorText = after;
+      syncDocSize();
+      scheduleSave(false);
+    }
+    if (stage.scrollLeft !== prevLeft) stage.scrollLeft = prevLeft;
+    if (stage.scrollTop !== prevTop) stage.scrollTop = prevTop;
+    return after !== before;
+  }
+
+  function onUndoAscii() {
+    return runNativeEditorCommand("undo");
+  }
+
+  function onRedoAscii() {
+    return runNativeEditorCommand("redo");
   }
 
   const diagramCtrl = createDiagramController({
@@ -1073,6 +1111,7 @@
     asciiBar,
     asciiToolsEl,
     asciiBtn,
+    textBtn,
     randomId: (prefix) => prefix + "_" + randomB64Url(6),
     isLocked: () => isEditorBlocked(),
     getDrawing: () => drawing,
@@ -1090,6 +1129,7 @@
     onAsciiCommit,
     onAsciiCancel,
     onUndoAscii,
+    onRedoAscii,
     onEnsureNoWrap: () => {
       if (!padId || isEditorBlocked()) return;
       if (editor.classList.contains("wrap")) {
@@ -1842,10 +1882,7 @@
       return;
     }
     const nextRect = drag.movedRect;
-    const committed = onAsciiCommit(drag.baseText, drag.previewText);
-    if (committed) {
-      diagramCtrl.pushAsciiUndo(drag.baseText, drag.previewText);
-    }
+    onAsciiCommit(drag.baseText, drag.previewText);
     colSel = {
       anchorLine: nextRect.top,
       anchorCol: nextRect.left,
@@ -2372,7 +2409,7 @@
       clearColSel();
       return;
     }
-    if ((document.activeElement !== editor || diagramCtrl.isAsciiToolActive()) && !dialogOpen) {
+    if ((document.activeElement !== editor || diagramCtrl.isModeActive()) && !dialogOpen) {
       diagramCtrl.handleKeydown(e);
     }
   });
