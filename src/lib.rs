@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use bytes::{BufMut, Bytes, BytesMut};
+use sha1::{Digest, Sha1};
 use tokio::sync::broadcast;
 
 use crate::db::{Db, DbError, SaveOutcome, StoreTable};
@@ -28,6 +29,8 @@ pub const MSG_PEERS: u8 = 0x02;
 pub const MSG_ACK: u8 = 0x03;
 pub const MSG_ERROR: u8 = 0x04;
 pub const MSG_CONFLICT: u8 = 0x05;
+pub const MSG_STATE_AUTH: u8 = 0x06;
+pub const WRITE_TOKEN_BYTES: usize = 32;
 
 /// Minimum valid AES-256-GCM payload: 12-byte IV + 16-byte authentication tag.
 pub const MIN_CIPHERTEXT_BYTES: usize = 28;
@@ -650,13 +653,19 @@ async fn handle_socket(
             incoming = socket.recv() => {
                 match incoming {
                     Some(Ok(Message::Binary(data))) => {
-                        if data.len() < 9 || data[0] != MSG_STATE {
+                        let (expected_version, write_hash, ciphertext) = if data.len() >= 9 && data[0] == MSG_STATE {
+                            let ver = u64::from_be_bytes(data[1..9].try_into().expect("8-byte version"));
+                            (ver, None, data.slice(9..))
+                        } else if data.len() >= 9 + WRITE_TOKEN_BYTES && data[0] == MSG_STATE_AUTH {
+                            let ver = u64::from_be_bytes(data[1..9].try_into().expect("8-byte version"));
+                            let digest = Sha1::digest(&data[9..9 + WRITE_TOKEN_BYTES]);
+                            let mut hash = [0u8; 20];
+                            hash.copy_from_slice(&digest);
+                            (ver, Some(hash), data.slice(9 + WRITE_TOKEN_BYTES..))
+                        } else {
                             let _ = socket.send(Message::Binary(encode_error("invalid message"))).await;
                             continue;
-                        }
-                        let expected_version =
-                            u64::from_be_bytes(data[1..9].try_into().expect("8-byte version"));
-                        let ciphertext = data.slice(9..);
+                        };
                         if ciphertext.len() < MIN_CIPHERTEXT_BYTES {
                             let _ = socket.send(Message::Binary(encode_error("ciphertext too short"))).await;
                             continue;
@@ -676,7 +685,13 @@ async fn handle_socket(
 
                         match state
                             .db
-                            .save_record(table, record_id.clone(), expected_version, ciphertext.to_vec())
+                            .save_record(
+                                table,
+                                record_id.clone(),
+                                expected_version,
+                                ciphertext.to_vec(),
+                                write_hash,
+                            )
                             .await
                         {
                             Ok(SaveOutcome::Saved {
@@ -716,6 +731,11 @@ async fn handle_socket(
                                 if socket.send(Message::Binary(frame)).await.is_err() {
                                     break;
                                 }
+                            }
+                            Ok(SaveOutcome::Forbidden) => {
+                                let _ = socket
+                                    .send(Message::Binary(encode_error("read-only: write access denied")))
+                                    .await;
                             }
                             Err(DbError::StorageFull) => {
                                 eprintln!("db storage full on save for {record_id}");

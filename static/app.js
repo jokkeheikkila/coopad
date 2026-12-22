@@ -16,6 +16,7 @@
   const MSG_ACK = 0x03;
   const MSG_ERROR = 0x04;
   const MSG_CONFLICT = 0x05;
+  const MSG_STATE_AUTH = 0x06;
   const DEBOUNCE_MS = 60;
   const HIGHLIGHT_HOLD_MS = 3000;
   const HIGHLIGHT_FADE_MS = 1000;
@@ -73,7 +74,10 @@
   const saveBtn = document.getElementById("save-btn");
   const saveTxtBtn = document.getElementById("save-txt-btn");
   const savePngBtn = document.getElementById("save-png-btn");
+  const copyWrap = document.getElementById("copy-wrap");
   const copyBtn = document.getElementById("copy-btn");
+  const copyEditBtn = document.getElementById("copy-edit-btn");
+  const copyViewBtn = document.getElementById("copy-view-btn");
   const newBtn = document.getElementById("new-btn");
   const aboutBtn = document.getElementById("about-btn");
   const aboutDialog = document.getElementById("about-dialog");
@@ -86,6 +90,10 @@
 
   let padId = "";
   let activePadKeyB64 = "";
+  let readKeyB64 = "";
+  let writeToken = null;
+  let readOnly = false;
+  let canShareReadOnly = false;
   let noPadSelected = false;
   let padIdBytes = null;
   let padIdLockBytes = null;
@@ -183,14 +191,14 @@
     return mediaDark && mediaDark.matches ? "dark" : "light";
   }
 
-  const SUN_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
-  const MOON_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+  const SUN_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+  const MOON_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
 
   function applyTheme(theme) {
     document.documentElement.dataset.theme = theme;
     if (themeColorMeta) themeColorMeta.content = theme === "dark" ? "#1c1a17" : "#f2eee7";
     const label = theme === "dark" ? "Light theme" : "Dark theme";
-    themeBtn.innerHTML = (theme === "dark" ? SUN_ICON : MOON_ICON) + "<span>" + label + "</span>";
+    themeBtn.innerHTML = theme === "dark" ? SUN_ICON : MOON_ICON;
     themeBtn.title = "Switch to " + label.toLowerCase();
     themeBtn.setAttribute("aria-label", themeBtn.title);
   }
@@ -198,6 +206,7 @@
     const next = activeTheme() === "dark" ? "light" : "dark";
     try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
     applyTheme(next);
+    themeBtn.blur();
   });
   if (mediaDark) {
     mediaDark.addEventListener("change", () => {
@@ -235,8 +244,12 @@
     }
   }
 
-  function isEditorBlocked() {
+  function isViewBlocked() {
     return noPadSelected || locked || awaitingPassphrase;
+  }
+
+  function isEditorBlocked() {
+    return noPadSelected || locked || awaitingPassphrase || readOnly;
   }
 
   function currentLockSalt() {
@@ -277,6 +290,73 @@
     const buf = new Uint8Array(numBytes);
     crypto.getRandomValues(buf);
     return toB64Url(buf);
+  }
+
+  async function sha256Labeled(label, rawBytes) {
+    const prefix = enc.encode(label);
+    const data = new Uint8Array(prefix.length + rawBytes.length);
+    data.set(prefix, 0);
+    data.set(rawBytes, prefix.length);
+    return new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  }
+
+  async function derivePadKeys(keyStr) {
+    if (typeof keyStr !== "string" || !keyStr) throw new Error("missing key");
+    if (keyStr.startsWith("e.")) {
+      const seedBytes = fromB64Url(keyStr.slice(2));
+      if (seedBytes.length !== 32) throw new Error("wrong key length");
+      const encKeyBytes = await sha256Labeled("coopad:read:", seedBytes);
+      const tokenBytes = await sha256Labeled("coopad:write:", seedBytes);
+      const key = await crypto.subtle.importKey(
+        "raw",
+        encKeyBytes,
+        { name: "AES-GCM" },
+        false,
+        ["encrypt", "decrypt"]
+      );
+      return {
+        key,
+        readOnly: false,
+        canShareReadOnly: true,
+        readKeyB64: toB64Url(encKeyBytes),
+        writeToken: tokenBytes,
+      };
+    }
+    if (keyStr.startsWith("r.")) {
+      const rawKey = keyStr.slice(2);
+      const encKeyBytes = fromB64Url(rawKey);
+      if (encKeyBytes.length !== 32) throw new Error("wrong key length");
+      const key = await crypto.subtle.importKey(
+        "raw",
+        encKeyBytes,
+        { name: "AES-GCM" },
+        false,
+        ["decrypt"]
+      );
+      return {
+        key,
+        readOnly: true,
+        canShareReadOnly: false,
+        readKeyB64: rawKey,
+        writeToken: null,
+      };
+    }
+    const keyBytes = fromB64Url(keyStr);
+    if (keyBytes.length !== 32) throw new Error("wrong key length");
+    const key = await crypto.subtle.importKey(
+      "raw",
+      keyBytes,
+      { name: "AES-GCM" },
+      false,
+      ["encrypt", "decrypt"]
+    );
+    return {
+      key,
+      readOnly: false,
+      canShareReadOnly: false,
+      readKeyB64: "",
+      writeToken: null,
+    };
   }
 
   async function derivePassphraseKey(passphrase, saltBytes, iter) {
@@ -782,10 +862,19 @@
         resolveAllSaveWaiters();
         return;
       }
-      const frame = new Uint8Array(9 + ct.length);
-      frame[0] = MSG_STATE;
-      new DataView(frame.buffer).setBigUint64(1, BigInt(serverVersion), false);
-      frame.set(ct, 9);
+      let frame;
+      if (writeToken) {
+        frame = new Uint8Array(9 + writeToken.length + ct.length);
+        frame[0] = MSG_STATE_AUTH;
+        new DataView(frame.buffer).setBigUint64(1, BigInt(serverVersion), false);
+        frame.set(writeToken, 9);
+        frame.set(ct, 9 + writeToken.length);
+      } else {
+        frame = new Uint8Array(9 + ct.length);
+        frame[0] = MSG_STATE;
+        new DataView(frame.buffer).setBigUint64(1, BigInt(serverVersion), false);
+        frame.set(ct, 9);
+      }
       ws.send(frame);
     } catch (err) {
       inFlight = false;
@@ -1771,8 +1860,15 @@
     saveBtn.setAttribute("aria-expanded", String(open));
   }
 
+  function setCopyMenuOpen(open) {
+    copyWrap.classList.toggle("open", open);
+    copyBtn.classList.toggle("active", open);
+    copyBtn.setAttribute("aria-expanded", String(open));
+  }
+
   saveBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
+    setCopyMenuOpen(false);
     setSaveMenuOpen(!saveWrap.classList.contains("open"));
     saveBtn.blur();
   });
@@ -1792,18 +1888,16 @@
     if (saveWrap.classList.contains("open") && !saveWrap.contains(ev.target)) {
       setSaveMenuOpen(false);
     }
+    if (copyWrap.classList.contains("open") && !copyWrap.contains(ev.target)) {
+      setCopyMenuOpen(false);
+    }
   });
 
   const SHARE_ICON = copyBtn.innerHTML;
   const CHECK_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
   let copyFeedbackTimer = null;
 
-  async function sharePadLink() {
-    if (noPadSelected || (isPileMode && (!padId || !activePadKeyB64))) return;
-    const shareUrl =
-      isPileMode && padId && activePadKeyB64
-        ? location.origin + "/" + padId + "#" + activePadKeyB64
-        : location.href;
+  async function copyOrShareUrl(shareUrl, copiedTitle) {
     const isTouchDevice =
       (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
@@ -1818,7 +1912,7 @@
     try {
       await navigator.clipboard.writeText(shareUrl);
       copyBtn.innerHTML = CHECK_ICON;
-      copyBtn.title = "Pad link copied!";
+      copyBtn.title = copiedTitle || "Pad link copied!";
       if (copyFeedbackTimer) clearTimeout(copyFeedbackTimer);
       copyFeedbackTimer = setTimeout(() => {
         copyBtn.innerHTML = SHARE_ICON;
@@ -1829,7 +1923,45 @@
       prompt("Copy this private pad URL:", shareUrl);
     }
   }
-  copyBtn.addEventListener("click", sharePadLink);
+
+  async function sharePadLink(mode) {
+    if (isViewBlocked() || !padId || !activePadKeyB64) return;
+    if (mode === "view" && canShareReadOnly && readKeyB64) {
+      if (serverVersion === 0 && !readOnly && writeToken && connected && initialized) {
+        dirty = true;
+        await flushSave();
+      }
+      const viewUrl = location.origin + "/" + padId + "#r." + readKeyB64;
+      await copyOrShareUrl(viewUrl, "View-only link copied!");
+      return;
+    }
+    const shareUrl =
+      isPileMode && padId && activePadKeyB64
+        ? location.origin + "/" + padId + "#" + activePadKeyB64
+        : location.href;
+    await copyOrShareUrl(shareUrl, readOnly ? "View-only link copied!" : "Pad link copied!");
+  }
+
+  copyBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    setSaveMenuOpen(false);
+    copyBtn.blur();
+    if (canShareReadOnly && !readOnly) {
+      setCopyMenuOpen(!copyWrap.classList.contains("open"));
+    } else {
+      sharePadLink();
+    }
+  });
+  copyEditBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    setCopyMenuOpen(false);
+    sharePadLink("edit");
+  });
+  copyViewBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    setCopyMenuOpen(false);
+    sharePadLink("view");
+  });
 
   function openNewPad() {
     window.open("/", "_blank", "noopener");
@@ -1841,9 +1973,9 @@
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !dialogOpen) {
       if (!e.shiftKey && (e.key.toLowerCase() === "s" || e.code === "KeyS")) {
         e.preventDefault();
-        if (!isEditorBlocked()) {
+        if (!isViewBlocked()) {
           setSaveMenuOpen(false);
-          if (hasUnsyncedChanges() || dirty) scheduleSave(true);
+          if (!readOnly && (hasUnsyncedChanges() || dirty)) scheduleSave(true);
           saveDocumentAsTxt();
         }
         return;
@@ -1869,7 +2001,7 @@
       if (k === "n" || e.code === "KeyN") { e.preventDefault(); openNewPad(); return; }
       if (k === "s" || e.code === "KeyS") {
         e.preventDefault();
-        if (!isEditorBlocked()) sharePadLink();
+        if (!isViewBlocked()) sharePadLink();
         return;
       }
       if (k === "d" || e.code === "KeyD") {
@@ -1879,16 +2011,17 @@
       }
       if (k === "p" || e.code === "KeyP") {
         e.preventDefault();
-        if (!isEditorBlocked()) {
+        if (!isViewBlocked()) {
           setSaveMenuOpen(false);
-          if (hasUnsyncedChanges() || dirty) scheduleSave(true);
+          if (!readOnly && (hasUnsyncedChanges() || dirty)) scheduleSave(true);
           saveDocumentAsPng();
         }
         return;
       }
     }
-    if (e.key === "Escape" && saveWrap.classList.contains("open")) {
+    if (e.key === "Escape" && (saveWrap.classList.contains("open") || copyWrap.classList.contains("open"))) {
       setSaveMenuOpen(false);
+      setCopyMenuOpen(false);
       return;
     }
     if (document.activeElement !== editor && !dialogOpen) {
@@ -2215,12 +2348,19 @@
     teardownCurrentPad();
     padId = "";
     activePadKeyB64 = "";
+    readKeyB64 = "";
+    writeToken = null;
+    readOnly = false;
+    canShareReadOnly = false;
     padIdBytes = null;
     padIdLockBytes = null;
     cryptoKey = null;
     noPadSelected = true;
     locked = false;
+    setCopyMenuOpen(false);
+    document.body.classList.remove("read-only");
     document.body.classList.add("pile-no-pad");
+    editor.readOnly = false;
     editor.disabled = true;
     editor.placeholder = placeholderText || "No pad selected. Create a new pad or paste a coopad URL in the pile drawer.";
     updateLockBtn();
@@ -2232,34 +2372,31 @@
     if (!/^[A-Za-z0-9_-]{16,32}$/.test(nextId)) {
       throw new Error("invalid pad id");
     }
-    const keyBytes = fromB64Url(nextKeyB64);
-    if (keyBytes.length !== 32) {
-      throw new Error("invalid pad key");
-    }
+    const derived = await derivePadKeys(nextKeyB64);
     const swSeq = ++padSwitchSeq;
     if (padId && !isEditorBlocked() && (inFlight || dirty || hasUnsyncedChanges() || saveTimer)) {
       await drainPendingSave();
     }
     if (swSeq !== padSwitchSeq) return false;
-    const importedKey = await crypto.subtle.importKey(
-      "raw",
-      keyBytes,
-      { name: "AES-GCM" },
-      false,
-      ["encrypt", "decrypt"]
-    );
-    if (swSeq !== padSwitchSeq) return false;
     teardownCurrentPad();
     noPadSelected = false;
     locked = false;
+    setCopyMenuOpen(false);
     document.body.classList.remove("pile-no-pad");
     padId = nextId;
     activePadKeyB64 = nextKeyB64;
+    readKeyB64 = derived.readKeyB64;
+    writeToken = derived.writeToken;
+    readOnly = derived.readOnly;
+    canShareReadOnly = derived.canShareReadOnly;
     padIdBytes = enc.encode(padId);
     padIdLockBytes = enc.encode(padId + "|lock");
-    cryptoKey = importedKey;
+    cryptoKey = derived.key;
+    document.body.classList.toggle("read-only", readOnly);
+    editor.readOnly = readOnly;
     editor.disabled = false;
-    editor.placeholder = DEFAULT_PLACEHOLDER;
+    editor.placeholder = readOnly ? "This pad is empty (view only)." : DEFAULT_PLACEHOLDER;
+    if (readOnly) diagramCtrl.cancelActiveAction();
     updateLockBtn();
     refreshStatus();
     connect();
@@ -2275,6 +2412,7 @@
     randomB64Url,
     toB64Url,
     fromB64Url,
+    derivePadKeys,
   };
 
   async function init() {
@@ -2304,7 +2442,7 @@
 
     if (!pathId) {
       pathId = randomB64Url(16);
-      keyB64 = randomB64Url(32);
+      keyB64 = "e." + randomB64Url(32);
       history.replaceState(null, "", "/" + pathId + "#" + keyB64);
     }
 
@@ -2317,15 +2455,12 @@
     }
 
     try {
-      const keyBytes = fromB64Url(keyB64);
-      if (keyBytes.length !== 32) throw new Error("wrong key length");
-      cryptoKey = await crypto.subtle.importKey(
-        "raw",
-        keyBytes,
-        { name: "AES-GCM" },
-        false,
-        ["encrypt", "decrypt"]
-      );
+      const derived = await derivePadKeys(keyB64);
+      cryptoKey = derived.key;
+      readOnly = derived.readOnly;
+      canShareReadOnly = derived.canShareReadOnly;
+      readKeyB64 = derived.readKeyB64;
+      writeToken = derived.writeToken;
     } catch (_) {
       locked = true;
       editor.disabled = true;
@@ -2338,6 +2473,12 @@
     activePadKeyB64 = keyB64;
     padIdBytes = enc.encode(padId);
     padIdLockBytes = enc.encode(padId + "|lock");
+    document.body.classList.toggle("read-only", readOnly);
+    editor.readOnly = readOnly;
+    if (readOnly) {
+      editor.placeholder = "This pad is empty (view only).";
+      diagramCtrl.cancelActiveAction();
+    }
     updateLockBtn();
     if (document.visibilityState === "prerender") {
       document.addEventListener(

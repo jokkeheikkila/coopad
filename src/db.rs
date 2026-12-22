@@ -39,6 +39,7 @@ pub enum SaveOutcome {
         updated_at: u64,
         ciphertext: Vec<u8>,
     },
+    Forbidden,
 }
 
 #[derive(Debug)]
@@ -114,7 +115,8 @@ impl Db {
                 ciphertext       BLOB NOT NULL,
                 created_at       INTEGER NOT NULL,
                 updated_at       INTEGER NOT NULL,
-                last_accessed_at INTEGER NOT NULL
+                last_accessed_at INTEGER NOT NULL,
+                write_hash       BLOB
             ) WITHOUT ROWID;
 
             CREATE TABLE IF NOT EXISTS piles (
@@ -123,7 +125,8 @@ impl Db {
                 ciphertext       BLOB NOT NULL,
                 created_at       INTEGER NOT NULL,
                 updated_at       INTEGER NOT NULL,
-                last_accessed_at INTEGER NOT NULL
+                last_accessed_at INTEGER NOT NULL,
+                write_hash       BLOB
             ) WITHOUT ROWID;
 
             CREATE TABLE IF NOT EXISTS server_meta (
@@ -140,9 +143,10 @@ impl Db {
             conn.pragma_update(None, "max_page_count", max_pages)?;
         }
 
-        // Idempotent migrations for databases created before newer timestamp columns existed.
+        // Idempotent migrations for databases created before newer columns existed.
         let mut has_created_at = false;
         let mut has_last_accessed_at = false;
+        let mut pads_has_write_hash = false;
         {
             let mut stmt = conn.prepare("PRAGMA table_info(pads)")?;
             let mut rows = stmt.query([])?;
@@ -152,6 +156,19 @@ impl Db {
                     has_created_at = true;
                 } else if name == "last_accessed_at" {
                     has_last_accessed_at = true;
+                } else if name == "write_hash" {
+                    pads_has_write_hash = true;
+                }
+            }
+        }
+        let mut piles_has_write_hash = false;
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(piles)")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let name: String = row.get(1)?;
+                if name == "write_hash" {
+                    piles_has_write_hash = true;
                 }
             }
         }
@@ -170,6 +187,12 @@ impl Db {
                 UPDATE pads SET last_accessed_at = updated_at WHERE last_accessed_at = 0;
                 ",
             )?;
+        }
+        if !pads_has_write_hash {
+            conn.execute_batch("ALTER TABLE pads ADD COLUMN write_hash BLOB;")?;
+        }
+        if !piles_has_write_hash {
+            conn.execute_batch("ALTER TABLE piles ADD COLUMN write_hash BLOB;")?;
         }
 
         let existing_secret: Option<Vec<u8>> = conn
@@ -267,7 +290,7 @@ impl Db {
         expected_version: u64,
         ciphertext: Vec<u8>,
     ) -> Result<SaveOutcome, DbError> {
-        self.save_record(StoreTable::Pads, id, expected_version, ciphertext)
+        self.save_record(StoreTable::Pads, id, expected_version, ciphertext, None)
             .await
     }
 
@@ -277,7 +300,7 @@ impl Db {
         expected_version: u64,
         ciphertext: Vec<u8>,
     ) -> Result<SaveOutcome, DbError> {
-        self.save_record(StoreTable::Piles, id, expected_version, ciphertext)
+        self.save_record(StoreTable::Piles, id, expected_version, ciphertext, None)
             .await
     }
 
@@ -287,6 +310,7 @@ impl Db {
         id: String,
         expected_version: u64,
         ciphertext: Vec<u8>,
+        write_hash: Option<[u8; 20]>,
     ) -> Result<SaveOutcome, DbError> {
         let conn = Arc::clone(&self.conn);
         let now_u64 = SystemTime::now()
@@ -296,17 +320,17 @@ impl Db {
         let now = now_u64 as i64;
         let (select_sql, insert_sql, update_sql) = match table {
             StoreTable::Pads => (
-                "SELECT version, created_at, updated_at, ciphertext FROM pads WHERE id = ?1",
-                "INSERT INTO pads (id, version, ciphertext, created_at, updated_at, last_accessed_at)
-                 VALUES (?1, 1, ?2, ?3, ?3, ?3)",
+                "SELECT version, created_at, updated_at, ciphertext, write_hash FROM pads WHERE id = ?1",
+                "INSERT INTO pads (id, version, ciphertext, created_at, updated_at, last_accessed_at, write_hash)
+                 VALUES (?1, 1, ?2, ?3, ?3, ?3, ?4)",
                 "UPDATE pads
                  SET version = ?2, ciphertext = ?3, updated_at = ?4
                  WHERE id = ?1",
             ),
             StoreTable::Piles => (
-                "SELECT version, created_at, updated_at, ciphertext FROM piles WHERE id = ?1",
-                "INSERT INTO piles (id, version, ciphertext, created_at, updated_at, last_accessed_at)
-                 VALUES (?1, 1, ?2, ?3, ?3, ?3)",
+                "SELECT version, created_at, updated_at, ciphertext, write_hash FROM piles WHERE id = ?1",
+                "INSERT INTO piles (id, version, ciphertext, created_at, updated_at, last_accessed_at, write_hash)
+                 VALUES (?1, 1, ?2, ?3, ?3, ?3, ?4)",
                 "UPDATE piles
                  SET version = ?2, ciphertext = ?3, updated_at = ?4
                  WHERE id = ?1",
@@ -316,19 +340,23 @@ impl Db {
         tokio::task::spawn_blocking(move || {
             let mut guard = conn.lock().expect("sqlite mutex poisoned");
             let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let existing: Option<PadRecord> = {
+            let existing: Option<(PadRecord, Option<Vec<u8>>)> = {
                 let mut stmt = tx.prepare_cached(select_sql)?;
                 stmt.query_row(params![&id], |r| {
                     let version: i64 = r.get(0)?;
                     let created_at: i64 = r.get(1)?;
                     let updated_at: i64 = r.get(2)?;
                     let ct: Vec<u8> = r.get(3)?;
-                    Ok(PadRecord {
-                        version: version as u64,
-                        created_at: created_at.max(0) as u64,
-                        updated_at: updated_at.max(0) as u64,
-                        ciphertext: ct,
-                    })
+                    let wh: Option<Vec<u8>> = r.get(4)?;
+                    Ok((
+                        PadRecord {
+                            version: version as u64,
+                            created_at: created_at.max(0) as u64,
+                            updated_at: updated_at.max(0) as u64,
+                            ciphertext: ct,
+                        },
+                        wh,
+                    ))
                 })
                 .optional()?
             };
@@ -344,7 +372,8 @@ impl Db {
                         }
                     } else {
                         let mut stmt = tx.prepare_cached(insert_sql)?;
-                        stmt.execute(params![&id, ciphertext, now])?;
+                        let wh_slice: Option<&[u8]> = write_hash.as_ref().map(|h| h.as_slice());
+                        stmt.execute(params![&id, ciphertext, now, wh_slice])?;
                         SaveOutcome::Saved {
                             version: 1,
                             created_at: now_u64,
@@ -352,7 +381,22 @@ impl Db {
                         }
                     }
                 }
-                Some(rec) => {
+                Some((rec, stored_wh)) => {
+                    if let Some(expected_wh) = stored_wh {
+                        let authorized = match write_hash {
+                            Some(ref provided) if expected_wh.len() == provided.len() => {
+                                let mut diff = 0u8;
+                                for (a, b) in expected_wh.iter().zip(provided.iter()) {
+                                    diff |= a ^ b;
+                                }
+                                diff == 0
+                            }
+                            _ => false,
+                        };
+                        if !authorized {
+                            return Ok(SaveOutcome::Forbidden);
+                        }
+                    }
                     if rec.version != expected_version {
                         SaveOutcome::Conflict {
                             current_version: rec.version,

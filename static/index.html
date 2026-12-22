@@ -43,6 +43,10 @@
       <span id="status"></span>
       <span class="sep">·</span>
     </span>
+    <span class="ro-wrap" id="ro-wrap">
+      <span>View only</span>
+      <span class="sep">·</span>
+    </span>
     <span class="peers-wrap" id="peers-wrap" title="1 online" aria-label="1 online"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span id="peers">1</span></span>
     <span class="sep">·</span>
     <button type="button" class="bar-btn active" id="wrap-btn" title="Disable word wrap" aria-label="Disable word wrap" aria-pressed="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/></svg></button>
@@ -54,8 +58,15 @@
         <button type="button" class="bar-pop-btn" id="save-png-btn" role="menuitem">PNG</button>
       </div>
     </span>
-    <button type="button" class="bar-btn" id="copy-btn" title="Copy pad share link (Alt+S)" aria-label="Copy pad share link"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg></button>
+    <span class="bar-tool-wrap" id="copy-wrap">
+      <button type="button" class="bar-btn" id="copy-btn" title="Copy pad share link (Alt+S)" aria-label="Copy pad share link" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg></button>
+      <div class="bar-popover" role="menu" aria-label="Share link access">
+        <button type="button" class="bar-pop-btn" id="copy-edit-btn" role="menuitem">Edit</button>
+        <button type="button" class="bar-pop-btn" id="copy-view-btn" role="menuitem">View</button>
+      </div>
+    </span>
     <button type="button" class="bar-btn" id="new-btn" title="Open a new blank pad (Alt+N)" aria-label="Open a new blank pad"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg></button>
+    <button type="button" class="bar-btn" id="theme-btn" title="Toggle theme" aria-label="Toggle theme"></button>
     <button type="button" class="bar-btn" id="about-btn" title="About & shortcuts" aria-label="About & shortcuts">?</button>
   </div>
 </div>
@@ -123,7 +134,6 @@
     </div>
     <div class="dlg-foot">
       <a href="https://github.com/jokkeheikkila/coopad" target="_blank" rel="noopener noreferrer">GitHub &nearr;</a>
-      <button type="button" class="bar-btn theme-toggle" id="theme-btn" title="Toggle theme" aria-label="Toggle theme"></button>
     </div>
   </div>
 </dialog>

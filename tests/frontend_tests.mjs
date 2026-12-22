@@ -461,6 +461,76 @@ async function makeKey() {
   await assert.rejects(() =>
     pile.decryptLockedPileEnvelope(lockedView.lockedEnvelope, pilePassKey, "OtherPile1234567")
   );
+
+  // Two-box pile encryption: read-only pile link drops all pad write keys and legacy keys.
+  const pileSeedRaw = new Uint8Array(32);
+  webcrypto.getRandomValues(pileSeedRaw);
+  const pileEditUrlKey = "e." + helpers.toB64Url(pileSeedRaw);
+  const pileEditDerived = await pile.derivePileKeys(pileEditUrlKey);
+  assert.equal(pileEditDerived.readOnly, false);
+  assert.equal(pileEditDerived.canShareReadOnly, true);
+  assert.equal(pileEditDerived.writeToken.length, 32);
+
+  const pileRoUrlKey = "r." + pileEditDerived.readKeyB64;
+  const pileRoDerived = await pile.derivePileKeys(pileRoUrlKey);
+  assert.equal(pileRoDerived.readOnly, true);
+  assert.equal(pileRoDerived.canShareReadOnly, false);
+  assert.equal(pileRoDerived.editKey, null);
+  assert.equal(pileRoDerived.writeToken, null);
+
+  const newPadEditKey = "e." + keyA;
+  const newPadRoKey = await pile.derivePadReadKeyB64(newPadEditKey);
+  assert.ok(newPadRoKey.startsWith("r."));
+  assert.notEqual(newPadRoKey.slice(2), keyA);
+  assert.deepEqual(
+    pile.parseCoopadUrl(`https://coopad.net/PadOne1234567890#${newPadEditKey}`),
+    { id: "PadOne1234567890", k: newPadEditKey }
+  );
+  assert.deepEqual(
+    pile.parseCoopadUrl(`https://coopad.net/PadOne1234567890#${newPadRoKey}`),
+    { id: "PadOne1234567890", k: newPadRoKey }
+  );
+
+  const v2Pile = {
+    pads: [
+      { id: "PadOne1234567890", k: newPadEditKey, t: "Editable pad" },
+      { id: "PadTwo1234567890", k: newPadRoKey, t: "Already RO pad" },
+      { id: "PadThree12345678", k: keyB, t: "Legacy pad" },
+    ],
+  };
+  const v2Ct = await pile.encryptPilePayload(
+    v2Pile,
+    pileEditDerived.readKey,
+    "PileV2Id12345678",
+    null,
+    pileEditDerived.editKey
+  );
+
+  // Editor decrypts both boxes and recovers all 3 pads with edit keys intact.
+  const editorDec = await pile.decryptPilePayload(
+    v2Ct,
+    pileEditDerived.readKey,
+    "PileV2Id12345678",
+    null,
+    pileEditDerived.editKey
+  );
+  assert.deepEqual(editorDec.pads, v2Pile.pads);
+
+  // Read-only viewer decrypts only outer View box: pad write keys and legacy pad are dropped.
+  const roDec = await pile.decryptPilePayload(
+    v2Ct,
+    pileRoDerived.readKey,
+    "PileV2Id12345678",
+    null,
+    pileRoDerived.editKey
+  );
+  assert.deepEqual(roDec.pads, [
+    { id: "PadOne1234567890", k: newPadRoKey, t: "Editable pad" },
+    { id: "PadTwo1234567890", k: newPadRoKey, t: "Already RO pad" },
+  ]);
+  for (const p of roDec.pads) {
+    assert.ok(p.k.startsWith("r."), "read-only pile must only expose r. keys");
+  }
 }
 
 console.log("All frontend tests passed!");

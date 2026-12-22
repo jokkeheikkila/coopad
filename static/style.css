@@ -394,6 +394,19 @@ html, body {
   font-weight: 500;
 }
 .status-wrap.show { display: inline-flex; }
+.ro-wrap {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+body.read-only:not(.pile-no-pad) .ro-wrap { display: inline-flex; }
+body.read-only #draw-bar,
+body.read-only #lock-btn {
+  display: none;
+}
 .peers-wrap {
   display: inline-flex;
   align-items: center;
@@ -530,7 +543,6 @@ kbd {
 }
 dialog a { color: var(--link); text-decoration: none; }
 dialog a:hover { text-decoration: underline; }
-.theme-toggle { gap: 6px; padding: 4px 8px; }
 .lock-field {
   margin-bottom: 12px;
 }
@@ -712,7 +724,22 @@ body.pile-no-pad #peers-wrap + .sep,
 body.pile-no-pad #wrap-btn,
 body.pile-no-pad #lock-btn,
 body.pile-no-pad #save-wrap,
-body.pile-no-pad #copy-btn {
+body.pile-no-pad #copy-wrap {
+  display: none;
+}
+body.pile-read-only .pile-top,
+body.pile-read-only #pile-lock-btn,
+body.pile-read-only .pile-item-actions,
+body.pile-read-only .pile-drag-handle {
+  display: none;
+}
+.pile-ro-badge {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0 2px;
+}
+.pile-ro-badge[hidden] {
   display: none;
 }
 #pile-drawer {

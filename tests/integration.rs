@@ -5,7 +5,7 @@ use axum::http::{HeaderMap, HeaderValue};
 use coopad::db::{backup_database, database_stats, Db, SaveOutcome};
 use coopad::{
     build_router, extract_client_ip, is_valid_pad_id, AppState, MSG_ACK, MSG_CONFLICT, MSG_ERROR,
-    MSG_PEERS, MSG_STATE,
+    MSG_PEERS, MSG_STATE, MSG_STATE_AUTH,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1167,6 +1167,89 @@ async fn pile_routing_session_isolation_and_ws_relay() {
     assert_eq!(stats.pad_count, 0);
     assert_eq!(stats.pile_count, 1);
     assert_eq!(stats.pile_total_ciphertext_bytes, 64);
+
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+}
+
+#[tokio::test]
+async fn write_token_enforces_read_only_on_pads_and_piles() {
+    let (addr, state, db_path) = spawn_server(256 * 1024, 32).await;
+    let pad_id = "ReadOnlyPad1234567890";
+    let token = [0xABu8; 32];
+    let wrong_token = [0xCDu8; 32];
+
+    let make_auth_frame = |expected_version: u64, tok: &[u8; 32], ct: &[u8]| -> Vec<u8> {
+        let mut frame = Vec::with_capacity(9 + 32 + ct.len());
+        frame.push(MSG_STATE_AUTH);
+        frame.extend_from_slice(&expected_version.to_be_bytes());
+        frame.extend_from_slice(tok);
+        frame.extend_from_slice(ct);
+        frame
+    };
+
+    let (mut writer, _) = browser_connect(addr, pad_id).await.unwrap();
+    let init_w = recv_bin(&mut writer).await;
+    assert_eq!(init_w[0], MSG_STATE);
+    assert_eq!(u64::from_be_bytes(init_w[1..9].try_into().unwrap()), 0);
+
+    let (mut reader, _) = browser_connect(addr, pad_id).await.unwrap();
+    let _ = recv_bin(&mut writer).await; // PEERS
+    let init_r = recv_bin(&mut reader).await;
+    assert_eq!(init_r[0], MSG_STATE);
+
+    // 1. Writer saves initial version with MSG_STATE_AUTH, registering write_hash.
+    let v1_ct = vec![0x11u8; 48];
+    writer
+        .send(Message::Binary(make_auth_frame(0, &token, &v1_ct).into()))
+        .await
+        .unwrap();
+    let ack1 = recv_bin(&mut writer).await;
+    assert_eq!(ack1[0], MSG_ACK);
+    assert_eq!(u64::from_be_bytes(ack1[1..9].try_into().unwrap()), 1);
+    let broadcast1 = recv_bin(&mut reader).await;
+    assert_eq!(broadcast1[0], MSG_STATE);
+    assert_eq!(&broadcast1[29..], v1_ct.as_slice());
+
+    // 2. Reader attempting an unauthenticated MSG_STATE write must be rejected.
+    let bad_ct = vec![0x99u8; 48];
+    reader
+        .send(Message::Binary(make_save_frame(1, &bad_ct).into()))
+        .await
+        .unwrap();
+    let err1 = recv_bin(&mut reader).await;
+    assert_eq!(err1[0], MSG_ERROR);
+    assert!(std::str::from_utf8(&err1[1..]).unwrap().contains("read-only"));
+
+    // 3. Reader attempting MSG_STATE_AUTH with wrong token must be rejected.
+    reader
+        .send(Message::Binary(make_auth_frame(1, &wrong_token, &bad_ct).into()))
+        .await
+        .unwrap();
+    let err2 = recv_bin(&mut reader).await;
+    assert_eq!(err2[0], MSG_ERROR);
+    assert!(std::str::from_utf8(&err2[1..]).unwrap().contains("read-only"));
+
+    // 4. Writer with valid token can still save v2 and reader receives it live.
+    let v2_ct = vec![0x22u8; 48];
+    writer
+        .send(Message::Binary(make_auth_frame(1, &token, &v2_ct).into()))
+        .await
+        .unwrap();
+    let ack2 = recv_bin(&mut writer).await;
+    assert_eq!(ack2[0], MSG_ACK);
+    assert_eq!(u64::from_be_bytes(ack2[1..9].try_into().unwrap()), 2);
+    let broadcast2 = recv_bin(&mut reader).await;
+    assert_eq!(broadcast2[0], MSG_STATE);
+    assert_eq!(&broadcast2[29..], v2_ct.as_slice());
+
+    let rec = state.db.load_pad(pad_id.to_string()).await.unwrap().unwrap();
+    assert_eq!(rec.version, 2);
+    assert_eq!(rec.ciphertext, v2_ct);
+
+    let _ = writer.close(None).await;
+    let _ = reader.close(None).await;
 
     let _ = std::fs::remove_file(&db_path);
     let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
