@@ -43,6 +43,7 @@
   --stroke-green: #5cd67d;
 }
 * { box-sizing: border-box; }
+button, a, summary { -webkit-tap-highlight-color: transparent; }
 html, body {
   margin: 0;
   padding: 0;
@@ -622,7 +623,9 @@ dialog::backdrop {
   border-radius: 6px;
   cursor: pointer;
 }
-.dlg-close:hover { background: var(--hover); color: var(--fg); }
+@media (hover: hover) and (pointer: fine) {
+  .dlg-close:hover { background: var(--hover); color: var(--fg); }
+}
 .dlg-close[hidden], #lock-desc:empty { display: none; }
 dialog p {
   margin: 0 0 12px;
@@ -842,7 +845,9 @@ dialog a:hover { text-decoration: underline; }
   user-select: none;
 }
 #zoom-pill.show { display: inline-flex; }
-#zoom-pill:hover { background: var(--hover); }
+@media (hover: hover) and (pointer: fine) {
+  #zoom-pill:hover { background: var(--hover); }
+}
 @media (hover: none) and (pointer: coarse) {
   .dlg-shortcuts { display: none; }
 }
@@ -988,9 +993,11 @@ body.pile-resizing {
     cursor: pointer;
     user-select: none;
   }
-  body.pile-mode:not(.pile-mobile-drawer) #pile-mobile-open-btn:hover {
-    color: var(--fg);
-    background: var(--hover);
+  @media (hover: hover) and (pointer: fine) {
+    body.pile-mode:not(.pile-mobile-drawer) #pile-mobile-open-btn:hover {
+      color: var(--fg);
+      background: var(--hover);
+    }
   }
 }
 .pile-top {
@@ -1065,8 +1072,10 @@ body.pile-resizing {
   cursor: pointer;
   flex-shrink: 0;
 }
-.pile-add-submit:hover {
-  filter: brightness(1.06);
+@media (hover: hover) and (pointer: fine) {
+  .pile-add-submit:hover {
+    filter: brightness(1.06);
+  }
 }
 .pile-list {
   flex: 1;
@@ -1093,8 +1102,10 @@ body.pile-resizing {
   border-radius: 8px;
   border: 1px solid transparent;
 }
-.pile-item:hover {
-  background: var(--hover);
+@media (hover: hover) and (pointer: fine) {
+  .pile-item:hover {
+    background: var(--hover);
+  }
 }
 .pile-item.active {
   background: var(--remote-bg);
@@ -1207,12 +1218,14 @@ body.pile-resizing {
   justify-content: center;
   text-decoration: none;
 }
-.pile-act-btn:hover {
-  background: var(--hover);
-  color: var(--fg);
-}
-.pile-act-btn.danger:hover {
-  color: var(--err);
+@media (hover: hover) and (pointer: fine) {
+  .pile-act-btn:hover {
+    background: var(--hover);
+    color: var(--fg);
+  }
+  .pile-act-btn.danger:hover {
+    color: var(--err);
+  }
 }
 #pile-bar {
   position: absolute;
