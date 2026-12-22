@@ -218,12 +218,28 @@
 
   let toastTimer = null;
   const TOAST_CHECK_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
-  function showToast(msg) {
+  function showToast(msg, anchorEl) {
     if (!toastEl) return;
     toastEl.innerHTML = TOAST_CHECK_ICON;
     const span = document.createElement("span");
     span.textContent = msg;
     toastEl.appendChild(span);
+    const pad = 12;
+    const w = toastEl.offsetWidth;
+    const h = toastEl.offsetHeight;
+    let left = (window.innerWidth - w) / 2;
+    let top = 16;
+    if (anchorEl && anchorEl.getBoundingClientRect) {
+      const r = anchorEl.getBoundingClientRect();
+      if (r.width > 0 || r.height > 0) {
+        left = r.left + r.width / 2 - w / 2;
+        top = r.top - h - 14;
+      }
+    }
+    left = Math.max(pad, Math.min(window.innerWidth - w - pad, left));
+    top = Math.max(pad, Math.min(window.innerHeight - h - pad, top));
+    toastEl.style.left = Math.round(left) + "px";
+    toastEl.style.top = Math.round(top) + "px";
     toastEl.classList.add("show");
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
@@ -1910,10 +1926,6 @@
     }
   });
 
-  const SHARE_ICON = copyBtn.innerHTML;
-  const CHECK_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
-  let copyFeedbackTimer = null;
-
   async function copyOrShareUrl(shareUrl, copiedMsg) {
     const isTouchDevice =
       (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
@@ -1921,7 +1933,7 @@
     if (isTouchDevice && typeof navigator.share === "function") {
       try {
         await navigator.share({ title: "coopad", url: shareUrl });
-        if (copiedMsg) showToast(copiedMsg);
+        if (copiedMsg) showToast(copiedMsg, copyBtn);
         return;
       } catch (err) {
         if (err && err.name === "AbortError") return;
@@ -1929,15 +1941,7 @@
     }
     try {
       await navigator.clipboard.writeText(shareUrl);
-      copyBtn.innerHTML = CHECK_ICON;
-      copyBtn.title = copiedMsg || "Pad link copied";
-      showToast(copiedMsg || "Pad link copied");
-      if (copyFeedbackTimer) clearTimeout(copyFeedbackTimer);
-      copyFeedbackTimer = setTimeout(() => {
-        copyBtn.innerHTML = SHARE_ICON;
-        copyBtn.title = "Copy pad share link (Alt+S)";
-        copyFeedbackTimer = null;
-      }, 1400);
+      showToast(copiedMsg || "Pad link copied", copyBtn);
     } catch (_) {
       prompt("Copy this private pad URL:", shareUrl);
     }

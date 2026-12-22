@@ -373,9 +373,9 @@ html, body {
 #banner.show { display: block; }
 #toast {
   position: fixed;
-  top: 16px;
-  left: 50%;
-  transform: translateX(-50%) translateY(-8px);
+  top: 0;
+  left: 0;
+  transform: translateY(6px);
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -397,7 +397,7 @@ html, body {
 }
 #toast.show {
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
+  transform: translateY(0);
 }
 
 #bar {
