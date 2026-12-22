@@ -101,13 +101,19 @@ html, body {
   overflow-wrap: normal;
   overflow: hidden;
 }
-#editor.wrap {
+#editor.wrap,
+#editor:placeholder-shown {
   white-space: pre-wrap;
   overflow-wrap: break-word;
   overflow: hidden;
 }
 #editor.has-highlights { color: transparent; }
-#editor::placeholder { color: var(--muted); opacity: 0.6; }
+#editor::placeholder {
+  color: var(--muted);
+  opacity: 0.6;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
 #editor:disabled { opacity: 0.5; cursor: not-allowed; }
 
 #backdrop {
@@ -575,6 +581,14 @@ body.pile-no-pad #draw-svg .diag-stroke {
     background: var(--remote-bg);
   }
   .color-swatch:hover { background: var(--hover); }
+}
+.bar-btn, .diag-btn, .bar-pop-btn, .ascii-pop-btn, .pile-act-btn, .dlg-close {
+  transition: color 0.18s ease, background-color 0.18s ease;
+}
+.bar-btn:active, .diag-btn:active, .bar-pop-btn:active, .ascii-pop-btn:active, .pile-act-btn:active, .dlg-close:active {
+  color: var(--link);
+  background: var(--remote-bg);
+  transition: none;
 }
 dialog {
   width: min(92vw, 480px);
@@ -1226,6 +1240,9 @@ body.pile-resizing {
   .pile-act-btn.danger:hover {
     color: var(--err);
   }
+}
+.pile-act-btn.danger:active {
+  color: var(--err);
 }
 #pile-bar {
   position: absolute;

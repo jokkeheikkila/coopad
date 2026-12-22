@@ -659,11 +659,14 @@
     const drawB = drawingBounds(drawing);
     const wrapOn = editor.classList.contains("wrap");
 
+    const hasText = editor.value.length > 0;
     let textW = vw;
     if (!wrapOn) {
-      editor.style.width = "1px";
-      textW = Math.max(vw, editor.scrollWidth);
-      editor.style.width = "";
+      if (hasText) {
+        editor.style.width = "1px";
+        textW = Math.max(vw, editor.scrollWidth);
+        editor.style.width = "";
+      }
       if (asciiPreviewState) {
         textW = Math.max(textW, backdropInner.scrollWidth);
       }
@@ -672,9 +675,12 @@
     docOverflowW = neededW > vw;
     docSurfaceW = Math.max(vw, neededW);
 
-    editor.style.height = "1px";
-    let textH = Math.max(vh, editor.scrollHeight);
-    editor.style.height = "";
+    let textH = vh;
+    if (hasText) {
+      editor.style.height = "1px";
+      textH = Math.max(vh, editor.scrollHeight);
+      editor.style.height = "";
+    }
     if (asciiPreviewState) {
       textH = Math.max(textH, backdropInner.scrollHeight);
     }
