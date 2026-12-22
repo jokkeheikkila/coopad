@@ -1407,13 +1407,14 @@
     }
   });
 
-  async function copyOrSharePileUrl(shareUrl, copiedTitle) {
+  async function copyOrSharePileUrl(shareUrl, copiedMsg) {
     const isTouchDevice =
       (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
     if (isTouchDevice && typeof navigator.share === "function") {
       try {
         await navigator.share({ title: "coopad pile", url: shareUrl });
+        if (copiedMsg && editorApi.showToast) editorApi.showToast(copiedMsg);
         return;
       } catch (err) {
         if (err && err.name === "AbortError") return;
@@ -1422,7 +1423,8 @@
     try {
       await navigator.clipboard.writeText(shareUrl);
       copyPileBtn.innerHTML = CHECK_ICON;
-      copyPileBtn.title = copiedTitle || "Pile link copied!";
+      copyPileBtn.title = copiedMsg || "Pile link copied";
+      if (editorApi.showToast) editorApi.showToast(copiedMsg || "Pile link copied");
       if (copyPileTimer) clearTimeout(copyPileTimer);
       copyPileTimer = setTimeout(() => {
         copyPileBtn.innerHTML = PILE_COPY_ICON;
@@ -1441,10 +1443,15 @@
         await flushPileSave();
       }
       const viewUrl = location.origin + "/pile/" + pileId + "#r." + pileReadKeyB64;
-      await copyOrSharePileUrl(viewUrl, "View-only pile link copied!");
+      await copyOrSharePileUrl(viewUrl, "View-only pile link copied");
       return;
     }
-    await copyOrSharePileUrl(location.href, pileReadOnly ? "View-only pile link copied!" : "Pile link copied!");
+    const msg = pileReadOnly
+      ? "View-only pile link copied"
+      : pileCanShareReadOnly
+      ? "Pile edit link copied"
+      : "Pile link copied";
+    await copyOrSharePileUrl(location.href, msg);
   }
 
   copyPileBtn.addEventListener("click", (ev) => {
