@@ -841,6 +841,15 @@ async function makeKey() {
     ascii.drawArrow("", 0, 2, 3, 0, "ascii"),
     "  |\n  |\n  |\n<-+"
   );
+  // Locked elbow orientation lets the second leg extend longer than the first without flipping.
+  assert.equal(
+    ascii.drawLine("", 0, 0, 4, 2, { style: "ascii", elbow: "hv" }),
+    "--+\n  |\n  |\n  |\n  |"
+  );
+  assert.equal(
+    ascii.drawArrow("", 0, 0, 2, 5, { style: "ascii", elbow: "vh" }),
+    "|\n|\n+---->"
+  );
 
   // Cardinal straight arrows in Unicode and Classic ASCII.
   assert.equal(ascii.drawArrow("", 0, 0, 0, 3, "unicode"), "───►");

@@ -1064,6 +1064,9 @@
         c1: cell.col,
         r2: cell.row,
         c2: cell.col,
+        startX: ev.clientX,
+        startY: ev.clientY,
+        elbow: null,
       };
     }
 
@@ -1461,10 +1464,18 @@
         return;
       }
       if (act.kind === "ascii-shape") {
+        const dx = Math.abs(ev.clientX - act.startX);
+        const dy = Math.abs(ev.clientY - act.startY);
+        if (act.elbow === null && Math.max(dx, dy) >= 10) {
+          act.elbow = dx >= dy ? "hv" : "vh";
+        }
         const cell = readCellFromPoint(ev.clientX, ev.clientY);
         maybeExpandForPoint(cell.docX, cell.docY, ev.clientX, ev.clientY);
         const r2 = cell.row;
         const c2 = cell.col;
+        if (r2 === act.r1 && c2 === act.c1 && Math.max(dx, dy) < 10) {
+          act.elbow = null;
+        }
         if (r2 === act.r2 && c2 === act.c2) return;
         act.r2 = r2;
         act.c2 = c2;
@@ -1474,9 +1485,9 @@
         if (act.tool === "ascii-box") {
           nextText = ascii.drawBox(act.baseText, act.r1, act.c1, r2, c2, "ascii");
         } else if (act.tool === "ascii-line") {
-          nextText = ascii.drawLine(act.baseText, act.r1, act.c1, r2, c2, "ascii");
+          nextText = ascii.drawLine(act.baseText, act.r1, act.c1, r2, c2, { style: "ascii", elbow: act.elbow || "auto" });
         } else if (act.tool === "ascii-arrow") {
-          nextText = ascii.drawArrow(act.baseText, act.r1, act.c1, r2, c2, "ascii");
+          nextText = ascii.drawArrow(act.baseText, act.r1, act.c1, r2, c2, { style: "ascii", elbow: act.elbow || "auto" });
         }
         act.previewText = nextText;
         if (opts.onAsciiPreview) opts.onAsciiPreview(act.baseText, nextText);
