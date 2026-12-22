@@ -246,9 +246,8 @@ html, body {
   right: 24px;
   bottom: 28px;
   display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: flex-end;
   gap: 10px;
   max-width: calc(100vw - 24px);
   z-index: 10;
@@ -830,12 +829,6 @@ dialog a:hover { text-decoration: underline; }
 }
 #zoom-pill.show { display: inline-flex; }
 #zoom-pill:hover { background: var(--hover); }
-@media (max-width: 620px) {
-  #dock {
-    flex-direction: column;
-    align-items: flex-end;
-  }
-}
 @media (hover: none) and (pointer: coarse) {
   .dlg-shortcuts { display: none; }
 }

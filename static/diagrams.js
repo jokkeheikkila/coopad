@@ -1472,11 +1472,11 @@
         if (!ascii) return;
         let nextText = act.baseText;
         if (act.tool === "ascii-box") {
-          nextText = ascii.drawBox(act.baseText, act.r1, act.c1, r2, c2, "unicode");
+          nextText = ascii.drawBox(act.baseText, act.r1, act.c1, r2, c2, "ascii");
         } else if (act.tool === "ascii-line") {
-          nextText = ascii.drawLine(act.baseText, act.r1, act.c1, r2, c2, "unicode");
+          nextText = ascii.drawLine(act.baseText, act.r1, act.c1, r2, c2, "ascii");
         } else if (act.tool === "ascii-arrow") {
-          nextText = ascii.drawArrow(act.baseText, act.r1, act.c1, r2, c2, "unicode");
+          nextText = ascii.drawArrow(act.baseText, act.r1, act.c1, r2, c2, "ascii");
         }
         act.previewText = nextText;
         if (opts.onAsciiPreview) opts.onAsciiPreview(act.baseText, nextText);

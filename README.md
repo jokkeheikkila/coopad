@@ -10,7 +10,7 @@ Open the page to start a fresh note, then share the URL to write and sketch toge
 - **Real-time collaboration:** Changes sync live across everyone viewing the same link, with automatic conflict merging and a gentle highlight showing text that others just added.
 - **Piles (`/pile`):** Group new or existing pad links in a shared, end-to-end encrypted side drawer—complete with live sync, inline renaming, drag-to-reorder, passphrase locking, and full-screen mobile switching.
 - **Distraction-free notepad:** Full-page editor with warm light and dark themes, a dedicated **Writing mode (`T`)** pill, column/area selection, line move/duplicate shortcuts, and `.txt` / `.png` export.
-- **Text diagrams (`Alt+A`):** Draw Unicode boxes, straight and L-shaped lines or arrows (with automatic junction merging and non-destructive text shifting), and select & move rectangular text areas directly in the pad—sharing native browser undo/redo with regular typing.
+- **Text diagrams (`Alt+A`):** Draw classic ASCII boxes (`+--+`), straight and L-shaped lines or arrows (`--->`) with automatic junction merging and non-destructive text shifting, and select & move rectangular text areas directly in the pad—sharing native browser undo/redo with regular typing.
 - **Freehand drawing overlay (`Alt+D`):** Sketch freehand lines directly over your notes in four colors, move strokes with `Shift`+Drag, erase by clicking or dragging across them, and undo strokes independently.
 - **Tiny & self-hostable:** Built with Rust, SQLite, and plain HTML/CSS/JS (zero frontend dependencies). Runs in a ~2 MB Docker image using under 1 MB of RAM at idle.
 
