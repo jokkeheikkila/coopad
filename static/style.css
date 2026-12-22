@@ -252,6 +252,19 @@ html, body {
   max-width: calc(100vw - 24px);
   z-index: 10;
 }
+#mode-dock {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+@media (max-width: 480px) {
+  #mode-dock {
+    flex-direction: column;
+    align-items: flex-end;
+  }
+}
 #draw-bar, #ascii-bar, #text-bar {
   display: inline-flex;
   align-items: center;
@@ -508,6 +521,7 @@ html, body {
   font-weight: 600;
 }
 body.read-only:not(.pile-no-pad) .ro-wrap { display: inline-flex; }
+body.read-only #mode-dock,
 body.read-only #draw-bar,
 body.read-only #ascii-bar,
 body.read-only #text-bar,
@@ -858,6 +872,7 @@ body.pile-no-pad #stage {
 #wrap-btn {
   display: none;
 }
+body.pile-no-pad #mode-dock,
 body.pile-no-pad #draw-bar,
 body.pile-no-pad #ascii-bar,
 body.pile-no-pad #text-bar,
