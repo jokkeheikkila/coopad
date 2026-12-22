@@ -259,7 +259,7 @@ html, body {
   flex-wrap: nowrap;
   gap: 10px;
 }
-@media (max-width: 480px) {
+@media (max-width: 395px) and (pointer: fine), (max-width: 350px) {
   #mode-dock {
     flex-direction: column;
     align-items: flex-end;
@@ -855,6 +855,7 @@ dialog a:hover { text-decoration: underline; }
 }
 @media (max-width: 600px) and (pointer: coarse) {
   #dock { right: 10px; bottom: 14px; gap: 6px; }
+  #mode-dock { gap: 6px; }
   #bar, #draw-bar, #ascii-bar, #text-bar { gap: 6px; padding: 6px 10px; font-size: 13px; }
   .diag-btn { padding: 5px 6px; }
 }
