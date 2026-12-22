@@ -238,13 +238,13 @@ html, body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 10px 14px;
+  padding: 8px 12px;
   border-radius: 999px;
   background: var(--pill-bg);
   border: 1px solid var(--pill-border);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  font-size: 15px;
+  font-size: 14px;
   color: var(--muted);
   user-select: none;
 }
@@ -259,9 +259,9 @@ html, body {
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1;
-  padding: 7px 9px;
+  padding: 6px 8px;
   border-radius: 8px;
   cursor: pointer;
   display: inline-flex;
@@ -295,8 +295,8 @@ html, body {
   display: none;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 8px 8px;
+  gap: 5px;
+  padding: 8px 6px;
   border-radius: 999px;
   background: var(--pill-bg);
   border: 1px solid var(--pill-border);
@@ -315,10 +315,10 @@ html, body {
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.03em;
-  padding: 8px 12px;
+  padding: 6px 8px;
   border-radius: 999px;
   cursor: pointer;
   line-height: 1;
@@ -404,13 +404,13 @@ html, body {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 16px;
+  padding: 8px 14px;
   border-radius: 999px;
   background: var(--pill-bg);
   border: 1px solid var(--pill-border);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  font-size: 15px;
+  font-size: 14px;
   color: var(--muted);
   user-select: none;
 }
@@ -448,7 +448,7 @@ body.read-only #lock-btn {
   color: var(--muted);
   font: inherit;
   font-weight: 600;
-  padding: 7px 9px;
+  padding: 6px 8px;
   border-radius: 8px;
   cursor: pointer;
   display: inline-flex;
@@ -531,18 +531,39 @@ dialog p {
   color: var(--muted);
 }
 dialog strong { color: var(--fg); font-weight: 600; }
-dialog h3 {
-  margin: 14px 0 8px;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+.dlg-shortcuts {
+  margin: 14px 0 12px;
+}
+.dlg-shortcuts summary {
+  font-size: 13px;
+  font-weight: 600;
   color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.dlg-shortcuts summary::-webkit-details-marker {
+  display: none;
+}
+.dlg-shortcuts summary::before {
+  content: "▸";
+  font-size: 11px;
+  transition: transform 0.14s ease;
+}
+.dlg-shortcuts[open] summary::before {
+  transform: rotate(90deg);
+}
+.dlg-shortcuts summary:hover {
+  color: var(--fg);
 }
 .shortcuts {
   width: 100%;
   border-collapse: collapse;
   font-size: 12.5px;
-  margin-bottom: 14px;
+  margin-top: 8px;
 }
 .shortcuts td {
   padding: 4px 0;
@@ -732,9 +753,8 @@ dialog a:hover { text-decoration: underline; }
   .dlg-shortcuts { display: none; }
 }
 @media (max-width: 600px) and (pointer: coarse) {
-  #dock { right: 12px; bottom: 16px; gap: 8px; }
-  #bar, #draw-bar { gap: 7px; padding: 8px 12px; font-size: 14px; }
-  .bar-pop-btn { font-size: 13.5px; padding: 9px 14px; }
+  #dock { right: 10px; bottom: 14px; gap: 6px; }
+  #bar, #draw-bar { gap: 6px; padding: 6px 10px; font-size: 13px; }
 }
 
 /* Pile right-side drawer & pill UI */
@@ -846,14 +866,14 @@ body.pile-resizing {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 10px 14px;
+    padding: 8px 12px;
     border-radius: 999px;
     background: var(--pill-bg);
     border: 1px solid var(--pill-border);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
     font: inherit;
-    font-size: 15px;
+    font-size: 14px;
     font-variant-numeric: tabular-nums;
     color: var(--muted);
     cursor: pointer;
@@ -1093,22 +1113,22 @@ body.pile-resizing {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 16px;
+  padding: 8px 14px;
   border-radius: 999px;
   background: var(--pill-bg);
   border: 1px solid var(--pill-border);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  font-size: 15px;
+  font-size: 14px;
   color: var(--muted);
   user-select: none;
 }
 @media (max-width: 600px) and (pointer: coarse) {
   #pile-bar {
-    right: 12px;
-    bottom: 16px;
-    gap: 7px;
-    padding: 8px 12px;
-    font-size: 14px;
+    right: 10px;
+    bottom: 14px;
+    gap: 6px;
+    padding: 6px 10px;
+    font-size: 13px;
   }
 }
