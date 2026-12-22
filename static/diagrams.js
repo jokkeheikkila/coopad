@@ -469,26 +469,28 @@
     }
 
     function renderToolbar() {
-      drawBtn.classList.toggle("active", drawOpen);
-      drawBtn.setAttribute("aria-pressed", String(drawOpen));
-      drawBar.classList.toggle("open", drawOpen);
-      drawSvg.classList.toggle("draw-open", drawOpen);
-      const isDrawingTool = drawOpen && COLOR_TOOLS.has(drawTool);
-      const isEraser = drawOpen && drawTool === "eraser";
+      const blocked = isLocked();
+      const effectiveOpen = drawOpen && !blocked;
+      drawBtn.classList.toggle("active", effectiveOpen);
+      drawBtn.setAttribute("aria-pressed", String(effectiveOpen));
+      drawBar.classList.toggle("open", effectiveOpen);
+      drawSvg.classList.toggle("draw-open", effectiveOpen);
+      const isDrawingTool = effectiveOpen && COLOR_TOOLS.has(drawTool);
+      const isEraser = effectiveOpen && drawTool === "eraser";
       drawSvg.classList.toggle("placing", isDrawingTool || isEraser);
       drawSvg.classList.toggle("tool-draw", isDrawingTool);
-      drawSvg.classList.toggle("tool-select", drawOpen && drawTool === "select");
+      drawSvg.classList.toggle("tool-select", effectiveOpen && drawTool === "select");
       drawSvg.classList.toggle("tool-eraser", isEraser);
-      drawSvg.classList.toggle("shift-held", drawOpen && shiftHeld);
+      drawSvg.classList.toggle("shift-held", effectiveOpen && shiftHeld);
       for (const [id, btn] of toolButtons) {
-        const active = drawOpen && drawTool === id;
+        const active = effectiveOpen && drawTool === id;
         btn.classList.toggle("active", active);
         if (COLOR_TOOLS.has(id)) {
           btn.style.color = active ? strokeColorVar(drawColor) : "";
         }
       }
       for (const [id, wrap] of toolWraps) {
-        wrap.classList.toggle("picker-open", drawOpen && colorPickerTool === id);
+        wrap.classList.toggle("picker-open", effectiveOpen && colorPickerTool === id);
       }
       for (const sw of colorSwatchButtons) {
         const active = sw.dataset.color === drawColor;
@@ -496,7 +498,7 @@
         sw.setAttribute("aria-pressed", String(active));
       }
       if (undoBtn) {
-        undoBtn.disabled = isLocked() || undoStack.length === 0;
+        undoBtn.disabled = blocked || undoStack.length === 0;
       }
     }
 
@@ -583,7 +585,7 @@
         const dStr = strokePathD(s);
         if (!dStr) continue;
         const g = document.createElementNS(SVG_NS, "g");
-        const isSel = selectedStrokeId === s.id;
+        const isSel = !isLocked() && selectedStrokeId === s.id;
         const cVar = strokeColorVar(s.color);
         g.setAttribute("class", "diag-stroke" + (isSel ? " selected" : ""));
         g.setAttribute("data-id", s.id);
@@ -709,6 +711,7 @@
     }
 
     function handleKeydown(e) {
+      if (isLocked()) return false;
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === "z" || e.code === "KeyZ")) {
         if (undoStack.length) {
           e.preventDefault();
@@ -909,7 +912,7 @@
     window.addEventListener("keydown", (ev) => {
       if (ev.key === "Shift" && !shiftHeld) {
         shiftHeld = true;
-        if (drawOpen) drawSvg.classList.add("shift-held");
+        if (drawOpen && !isLocked()) drawSvg.classList.add("shift-held");
       }
     });
     window.addEventListener("keyup", (ev) => {

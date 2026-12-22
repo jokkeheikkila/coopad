@@ -1079,6 +1079,7 @@
     lastSyncedDrawingJson = '{"strokes":[]}';
     remoteHighlights = [];
     renderHighlights();
+    diagramCtrl.cancelActiveAction();
     diagramCtrl.render();
     syncDocSize();
     updateLockBtn();
@@ -1095,6 +1096,8 @@
     } catch (_) {
       locked = true;
       editor.disabled = true;
+      diagramCtrl.cancelActiveAction();
+      diagramCtrl.render();
       showBanner("Decryption failed: the encryption key in this URL is invalid or corrupted.");
       refreshStatus();
       resolveAllSaveWaiters();
@@ -1126,6 +1129,7 @@
       editor.disabled = false;
       if (lockDialog.open && lockDialogMode === "unlock") lockDialog.close();
       updateLockBtn();
+      diagramCtrl.render();
     }
 
     const remoteText = remote.text;
@@ -2391,6 +2395,7 @@
     editor.readOnly = false;
     editor.disabled = true;
     editor.placeholder = placeholderText || "No pad selected. Create a new pad or paste a coopad URL in the pile drawer.";
+    diagramCtrl.render();
     updateLockBtn();
     refreshStatus();
     return true;
@@ -2425,6 +2430,7 @@
     editor.disabled = false;
     editor.placeholder = readOnly ? "This pad is empty (view only)." : DEFAULT_PLACEHOLDER;
     if (readOnly) diagramCtrl.cancelActiveAction();
+    diagramCtrl.render();
     updateLockBtn();
     refreshStatus();
     connect();
@@ -2448,6 +2454,7 @@
     if (navigator.webdriver) {
       locked = true;
       editor.disabled = true;
+      diagramCtrl.render();
       showBanner("Automated browsers are not supported.");
       refreshStatus();
       return;
@@ -2455,6 +2462,7 @@
     if (!window.crypto || !window.crypto.subtle) {
       locked = true;
       editor.disabled = true;
+      diagramCtrl.render();
       showBanner("Web Crypto API requires HTTPS or localhost. Open via HTTPS to enable end-to-end encryption.");
       refreshStatus();
       return;
@@ -2478,6 +2486,7 @@
     if (!/^[A-Za-z0-9_-]{16,32}$/.test(pathId)) {
       locked = true;
       editor.disabled = true;
+      diagramCtrl.render();
       showBanner("Invalid pad URL.");
       refreshStatus();
       return;
@@ -2493,6 +2502,7 @@
     } catch (_) {
       locked = true;
       editor.disabled = true;
+      diagramCtrl.render();
       showBanner("Missing or invalid encryption key in URL (#key). Cannot decrypt or edit this pad.");
       refreshStatus();
       return;
@@ -2508,6 +2518,7 @@
       editor.placeholder = "This pad is empty (view only).";
       diagramCtrl.cancelActiveAction();
     }
+    diagramCtrl.render();
     updateLockBtn();
     if (document.visibilityState === "prerender") {
       document.addEventListener(

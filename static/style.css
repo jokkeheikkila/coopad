@@ -435,6 +435,13 @@ body.read-only #draw-bar,
 body.read-only #lock-btn {
   display: none;
 }
+body.read-only #draw-svg,
+body.read-only #draw-svg .diag-stroke,
+body.pile-no-pad #draw-svg,
+body.pile-no-pad #draw-svg .diag-stroke {
+  pointer-events: none;
+  cursor: auto;
+}
 .peers-wrap {
   display: inline-flex;
   align-items: center;

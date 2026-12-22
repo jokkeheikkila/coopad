@@ -533,4 +533,120 @@ async function makeKey() {
   }
 }
 
+// 11. Remembered drawing tool never blocks text selection on read-only pads/piles, and restores when returning to editable pads.
+{
+  const storage = new Map([
+    ["coopad-draw-open", "on"],
+    ["coopad-draw-tool", "pen"],
+    ["coopad-draw-color", "blue"],
+  ]);
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...cls) => cls.forEach((c) => set.add(c)),
+      remove: (...cls) => cls.forEach((c) => set.delete(c)),
+      toggle: (c, force) => {
+        const on = force === undefined ? !set.has(c) : Boolean(force);
+        if (on) set.add(c);
+        else set.delete(c);
+        return on;
+      },
+      contains: (c) => set.has(c),
+    };
+  };
+  const makeEl = (tag = "div") => ({
+    tagName: tag.toUpperCase(),
+    style: {},
+    dataset: {},
+    attributes: new Map(),
+    children: [],
+    firstChild: null,
+    classList: makeClassList(),
+    set textContent(v) {
+      if (v === "") {
+        this.children.length = 0;
+        this.firstChild = null;
+      }
+    },
+    appendChild(ch) {
+      this.children.push(ch);
+      this.firstChild = this.children[0] || null;
+      return ch;
+    },
+    removeChild(ch) {
+      const idx = this.children.indexOf(ch);
+      if (idx >= 0) this.children.splice(idx, 1);
+      this.firstChild = this.children[0] || null;
+      return ch;
+    },
+    setAttribute(k, v) { this.attributes.set(k, String(v)); },
+    addEventListener() {},
+    contains() { return false; },
+    blur() {},
+  });
+
+  const domWin = {
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+    document: {
+      createElement: (tag) => makeEl(tag),
+      createElementNS: (_ns, tag) => makeEl(tag),
+    },
+    addEventListener() {},
+  };
+  const runDiagrams = new Function("window", "localStorage", "document", diagramsJs);
+  runDiagrams(domWin, domWin.localStorage, domWin.document);
+
+  let blocked = false;
+  const drawSvg = makeEl("svg");
+  const drawWorld = makeEl("g");
+  const drawBar = makeEl("div");
+  const drawToolsEl = makeEl("span");
+  const drawBtn = makeEl("button");
+
+  const ctrl = domWin.CoopadDiagrams.createDiagramController({
+    stage: makeEl("div"),
+    docSurface: makeEl("div"),
+    editor: makeEl("textarea"),
+    drawSvg,
+    drawWorld,
+    drawBar,
+    drawToolsEl,
+    drawBtn,
+    randomId: (p) => p + "_1",
+    isLocked: () => blocked,
+    getDrawing: () => ({ strokes: [] }),
+    onMutated: () => {},
+    onLayoutChange: () => {},
+  });
+
+  // Editable pad: remembered pen tool activates placing/crosshair on drawSvg.
+  assert.equal(drawSvg.classList.contains("placing"), true);
+  assert.equal(drawSvg.classList.contains("tool-draw"), true);
+  assert.equal(drawSvg.classList.contains("draw-open"), true);
+
+  // Switch to read-only pad/pile: drawSvg must release pointer-events/cursor classes WITHOUT wiping saved tool.
+  blocked = true;
+  ctrl.resetSession();
+  assert.equal(drawSvg.classList.contains("placing"), false);
+  assert.equal(drawSvg.classList.contains("tool-draw"), false);
+  assert.equal(drawSvg.classList.contains("draw-open"), false);
+  assert.equal(storage.get("coopad-draw-open"), "on");
+  assert.equal(storage.get("coopad-draw-tool"), "pen");
+
+  // Pressing Escape on read-only pad must not wipe saved drawing tool either.
+  assert.equal(ctrl.handleKeydown({ key: "Escape", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }), false);
+  assert.equal(storage.get("coopad-draw-open"), "on");
+  assert.equal(storage.get("coopad-draw-tool"), "pen");
+
+  // Switching back to an editable pad restores the remembered drawing tool automatically.
+  blocked = false;
+  ctrl.resetSession();
+  assert.equal(drawSvg.classList.contains("placing"), true);
+  assert.equal(drawSvg.classList.contains("tool-draw"), true);
+  assert.equal(drawSvg.classList.contains("draw-open"), true);
+}
+
 console.log("All frontend tests passed!");
