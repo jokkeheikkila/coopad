@@ -556,6 +556,8 @@ body.pile-no-pad #draw-svg .diag-stroke {
   font: inherit;
   font-weight: 600;
   padding: 6px 8px;
+  min-width: 34px;
+  min-height: 30px;
   border-radius: 8px;
   cursor: pointer;
   display: inline-flex;
