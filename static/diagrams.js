@@ -1,10 +1,23 @@
 (() => {
   "use strict";
 
+  const initialAscii =
+    (typeof window !== "undefined" && window && window.CoopadAscii) ||
+    (typeof globalThis !== "undefined" && globalThis.CoopadAscii) ||
+    null;
+  function getAscii() {
+    return (
+      (typeof window !== "undefined" && window && window.CoopadAscii) ||
+      (typeof globalThis !== "undefined" && globalThis.CoopadAscii) ||
+      initialAscii
+    );
+  }
+
   const SVG_NS = "http://www.w3.org/2000/svg";
   const STROKE_COLORS = ["default", "red", "blue", "green"];
   const STROKE_COLOR_SET = new Set(STROKE_COLORS);
-  const COLOR_TOOLS = new Set(["pen", "line", "arrow"]);
+  const COLOR_TOOLS = new Set(["pen"]);
+  const ASCII_TOOLS = new Set(["ascii-box", "ascii-line", "ascii-arrow", "ascii-move"]);
 
   function simplifyPoints(pts, epsilon) {
     if (!Array.isArray(pts) || pts.length <= 2) return Array.isArray(pts) ? pts.slice() : [];
@@ -202,13 +215,20 @@
     };
   }
 
-  const TOOL_DEFS = [
-    { id: "select", title: "Select & move lines (click to select, drag to move, Delete to remove)", svg: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 9-6.5 1.8L9 20.5 5 3z"/></svg>' },
+  const SVG_TOOL_DEFS = [
     { id: "pen", title: "Freehand line (drag to draw, click again for colors)", svg: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 16c2.5-8 5.5-8 8 0s5.5 8 10-8"/></svg>' },
-    { id: "line", title: "Straight line (drag to draw, click again for colors)", svg: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="20" x2="20" y2="4"/></svg>' },
-    { id: "arrow", title: "Straight arrow (drag to draw, click again for colors)", svg: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="20" x2="20" y2="4"/><polyline points="11 4 20 4 20 13"/></svg>' },
     { id: "eraser", title: "Eraser (click or drag over lines to remove)", svg: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20H7L3 16a1.5 1.5 0 0 1 0-2.1l9.9-9.9a1.5 1.5 0 0 1 2.1 0l6 6a1.5 1.5 0 0 1 0 2.1L14 19"/><path d="M6 11l7 7"/></svg>' },
   ];
+  const SVG_TOOLS = new Set(SVG_TOOL_DEFS.map((t) => t.id));
+
+  const ASCII_BOX_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="14" rx="1"/></svg>';
+  const ASCII_LINE_STRAIGHT_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="20" x2="20" y2="4"/></svg>';
+  const ASCII_ARROW_STRAIGHT_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="20" x2="20" y2="4"/><polyline points="11 4 20 4 20 13"/></svg>';
+  const ASCII_MOVE_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M12 8v8M8 12h8"/></svg>';
+  const UNDO_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
+
+  const MINI_LINE_STRAIGHT_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="4" y1="20" x2="20" y2="4"/></svg>';
+  const MINI_ARROW_STRAIGHT_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="20" x2="20" y2="4"/><polyline points="11 4 20 4 20 13"/></svg>';
 
   const COLOR_DEFS = [
     { id: "default", title: "Default (text color)" },
@@ -217,18 +237,49 @@
     { id: "green", title: "Green" },
   ];
 
+  const CONNECTOR_DEFS = [
+    { id: "arrow", title: "Straight or 45° diagonal arrow", html: MINI_ARROW_STRAIGHT_SVG + "<span>Arrow</span>" },
+    { id: "line", title: "Straight or 45° diagonal line", html: MINI_LINE_STRAIGHT_SVG + "<span>Line</span>" },
+  ];
+
   function createDiagramController(opts) {
-    const { stage, docSurface, editor, drawSvg, drawWorld, drawBar, drawToolsEl, drawBtn, randomId, isLocked, getDrawing, onMutated, onLayoutChange } = opts;
+    const {
+      stage,
+      docSurface,
+      editor,
+      drawSvg,
+      drawWorld,
+      drawBar,
+      drawToolsEl,
+      drawBtn,
+      asciiBar,
+      asciiToolsEl,
+      asciiBtn,
+      randomId,
+      isLocked,
+      getDrawing,
+      onMutated,
+      onLayoutChange,
+    } = opts;
 
     const DRAW_OPEN_KEY = "coopad-draw-open";
+    const ASCII_OPEN_KEY = "coopad-ascii-open";
     const DRAW_TOOL_KEY = "coopad-draw-tool";
     const DRAW_COLOR_KEY = "coopad-draw-color";
-    const VALID_TOOL_IDS = new Set(TOOL_DEFS.map((t) => t.id));
+    const ASCII_CONNECTOR_KEY = "coopad-ascii-connector";
+    const VALID_TOOL_IDS = new Set([...SVG_TOOLS, ...ASCII_TOOLS]);
+
     function loadDrawOpen() {
       try { return localStorage.getItem(DRAW_OPEN_KEY) === "on"; } catch (_) { return false; }
     }
     function saveDrawOpen(on) {
       try { localStorage.setItem(DRAW_OPEN_KEY, on ? "on" : "off"); } catch (_) {}
+    }
+    function loadAsciiOpen() {
+      try { return localStorage.getItem(ASCII_OPEN_KEY) === "on"; } catch (_) { return false; }
+    }
+    function saveAsciiOpen(on) {
+      try { localStorage.setItem(ASCII_OPEN_KEY, on ? "on" : "off"); } catch (_) {}
     }
     function loadDrawTool() {
       try {
@@ -252,13 +303,41 @@
     function saveDrawColor(color) {
       try { localStorage.setItem(DRAW_COLOR_KEY, color || "default"); } catch (_) {}
     }
+    function loadAsciiConnector(fallbackTool) {
+      try {
+        const v = localStorage.getItem(ASCII_CONNECTOR_KEY) || "";
+        if (v === "arrow" || v === "line") return v;
+      } catch (_) {}
+      return fallbackTool === "ascii-line" ? "line" : "arrow";
+    }
+    function saveAsciiConnector(kind) {
+      try { localStorage.setItem(ASCII_CONNECTOR_KEY, kind === "line" ? "line" : "arrow"); } catch (_) {}
+    }
 
+    const savedTool = loadDrawTool();
+    let asciiOpen = loadAsciiOpen();
     let drawOpen = loadDrawOpen();
-    let drawTool = drawOpen ? loadDrawTool() : null;
+    if (asciiOpen) {
+      drawOpen = false;
+    } else if (drawOpen && ASCII_TOOLS.has(savedTool)) {
+      asciiOpen = true;
+      drawOpen = false;
+    }
+    let drawTool = null;
+    if (asciiOpen) {
+      drawTool = ASCII_TOOLS.has(savedTool) ? savedTool : null;
+    } else if (drawOpen) {
+      drawTool = SVG_TOOLS.has(savedTool) ? savedTool : null;
+    }
     let drawColor = loadDrawColor();
-    let colorPickerTool = null;
+    let connectorKind = loadAsciiConnector(savedTool);
+    if (drawTool === "ascii-line") connectorKind = "line";
+    else if (drawTool === "ascii-arrow") connectorKind = "arrow";
+    let openPickerTool = null;
     let selectedStrokeId = null;
     let activeDrawAction = null;
+    let areaSession = null;
+    let overlayShown = false;
     let pendingDrawRender = false;
     let shiftHeld = false;
     const activeTouchPointers = new Set();
@@ -275,32 +354,165 @@
         if (activeTouchPointers.size === 0) multiTouchBlocked = false;
       }
     }
+
+    function isAsciiToolActive() {
+      return Boolean(asciiOpen && !isLocked() && ASCII_TOOLS.has(drawTool));
+    }
+
+    function isCellInRect(row, col, rect) {
+      return Boolean(
+        rect &&
+          rect.right > rect.left &&
+          row >= rect.top &&
+          row <= rect.bottom &&
+          col >= rect.left &&
+          col < rect.right
+      );
+    }
+
+    function hideAreaOverlayIfShown() {
+      drawSvg.classList.remove("ascii-move-hover", "ascii-move-dragging");
+      if (overlayShown) {
+        overlayShown = false;
+        if (opts.setAreaOverlay) opts.setAreaOverlay(null, { active: false, lifting: false });
+      }
+    }
+
+    function syncAreaOverlay() {
+      if (asciiOpen && !isLocked() && drawTool === "ascii-move" && areaSession && areaSession.rect) {
+        overlayShown = true;
+        if (opts.setAreaOverlay) {
+          opts.setAreaOverlay(areaSession.rect, {
+            active: true,
+            lifting: Boolean(areaSession.lifted),
+          });
+        }
+      } else {
+        hideAreaOverlayIfShown();
+      }
+    }
+
     const MAX_UNDO = 100;
     const undoStack = [];
     let undoBtn = null;
+    let asciiUndoBtn = null;
 
     function pushUndo(entry) {
       undoStack.push(entry);
       if (undoStack.length > MAX_UNDO) undoStack.shift();
     }
 
+    function pushAsciiUndo(before, after) {
+      if (typeof before === "string" && typeof after === "string" && before !== after) {
+        pushUndo({ kind: "ascii", before, after });
+        renderToolbar();
+      }
+    }
+
+    function commitAreaLift() {
+      if (!areaSession || !areaSession.lifted) return false;
+      const { baseText, previewText } = areaSession;
+      areaSession.lifted = null;
+      areaSession.baseText = null;
+      areaSession.previewText = null;
+      areaSession.dRow = 0;
+      areaSession.dCol = 0;
+      let committed = false;
+      if (typeof baseText === "string" && typeof previewText === "string" && previewText !== baseText) {
+        committed = opts.onAsciiCommit ? Boolean(opts.onAsciiCommit(baseText, previewText)) : false;
+        if (committed) {
+          pushUndo({ kind: "ascii", before: baseText, after: previewText });
+        }
+      } else if (opts.onAsciiCancel) {
+        opts.onAsciiCancel();
+      }
+      syncAreaOverlay();
+      renderToolbar();
+      return committed;
+    }
+
+    function cancelAreaLift() {
+      if (!areaSession || !areaSession.lifted) return;
+      const origRect = areaSession.lifted.rect;
+      areaSession.lifted = null;
+      areaSession.baseText = null;
+      areaSession.previewText = null;
+      areaSession.dRow = 0;
+      areaSession.dCol = 0;
+      areaSession.rect = origRect;
+      if (opts.onAsciiCancel) opts.onAsciiCancel();
+    }
+
+    function clearAreaSession(commitPending) {
+      if (!areaSession) {
+        hideAreaOverlayIfShown();
+        return;
+      }
+      if (areaSession.lifted) {
+        if (commitPending) {
+          commitAreaLift();
+        } else if (opts.onAsciiCancel) {
+          opts.onAsciiCancel();
+        }
+      }
+      areaSession = null;
+      hideAreaOverlayIfShown();
+    }
+
+    function adoptInitialAreaIfAny() {
+      if (areaSession || isLocked() || !asciiOpen || drawTool !== "ascii-move") return;
+      const initRect = opts.getInitialAreaRect ? opts.getInitialAreaRect() : null;
+      if (initRect && initRect.right > initRect.left && initRect.bottom >= initRect.top) {
+        areaSession = {
+          rect: {
+            top: initRect.top,
+            bottom: initRect.bottom,
+            left: initRect.left,
+            right: initRect.right,
+          },
+          lifted: null,
+          baseText: null,
+          previewText: null,
+          dRow: 0,
+          dCol: 0,
+        };
+        syncAreaOverlay();
+      }
+    }
+
     function undoLastAction() {
-      if (isLocked() || !undoStack.length) return false;
-      colorPickerTool = null;
+      if (isLocked()) return false;
+      openPickerTool = null;
+      if (areaSession && areaSession.lifted) {
+        cancelAreaLift();
+        syncAreaOverlay();
+        renderToolbar();
+        return true;
+      }
+      if (!undoStack.length) return false;
       const dr = getDrawing();
       let applied = false;
+      let appliedSvg = false;
       while (undoStack.length) {
         const entry = undoStack.pop();
-        if (applyUndoEntry(dr, entry)) {
+        if (entry && entry.kind === "ascii") {
+          const ok = opts.onUndoAscii ? Boolean(opts.onUndoAscii(entry)) : false;
+          if (ok) {
+            if (areaSession) clearAreaSession(false);
+            applied = true;
+            break;
+          }
+        } else if (applyUndoEntry(dr, entry)) {
           if (entry.kind === "add" && selectedStrokeId === entry.id) {
             selectedStrokeId = null;
           }
           applied = true;
+          appliedSvg = true;
           break;
         }
       }
       renderToolbar();
-      if (applied) {
+      if (appliedSvg) {
         renderSvgOnly();
         onMutated();
       }
@@ -308,7 +520,7 @@
     }
 
     function maybeExpandForPoint(x, y, clientX, clientY) {
-      if (!stage || !docSurface) return;
+      if (!stage || !docSurface || !stage.getBoundingClientRect) return;
       const needW = Math.ceil(x + 64);
       const needH = Math.ceil(y + 96);
       let expanded = false;
@@ -330,7 +542,7 @@
     }
 
     function clientToDocPoint(clientX, clientY) {
-      const rect = drawSvg.getBoundingClientRect();
+      const rect = drawSvg.getBoundingClientRect ? drawSvg.getBoundingClientRect() : { left: 0, top: 0 };
       const scale = opts.getScale ? opts.getScale() : 1;
       return {
         x: (clientX - rect.left) / scale,
@@ -338,7 +550,15 @@
       };
     }
 
-    function cancelActiveAction() {
+    function readCellFromPoint(clientX, clientY) {
+      if (opts.getCellFromPoint) return opts.getCellFromPoint(clientX, clientY);
+      const pt = clientToDocPoint(clientX, clientY);
+      const row = Math.max(0, Math.min(2000, Math.floor(pt.y / 24)));
+      const col = Math.max(0, Math.min(2000, Math.floor(pt.x / 9)));
+      return { row, col, docX: (col + 2) * 9, docY: (row + 2) * 24 };
+    }
+
+    function cancelPointerAction() {
       if (!activeDrawAction) return;
       const act = activeDrawAction;
       activeDrawAction = null;
@@ -354,6 +574,26 @@
           if (!dr.strokes.some((x) => x.id === s.id)) dr.strokes.push(s);
         }
         renderSvgOnly();
+      } else if (act.kind === "ascii-shape") {
+        if (opts.onAsciiCancel) opts.onAsciiCancel();
+      } else if (act.kind === "ascii-area-drag") {
+        drawSvg.classList.remove("ascii-move-dragging");
+        cancelAreaLift();
+        syncAreaOverlay();
+        renderToolbar();
+      } else if (act.kind === "ascii-area-select") {
+        clearAreaSession(false);
+      }
+    }
+
+    function cancelActiveAction() {
+      if (activeDrawAction) {
+        cancelPointerAction();
+      }
+      if (areaSession && areaSession.lifted) {
+        cancelAreaLift();
+        syncAreaOverlay();
+        renderToolbar();
       }
     }
 
@@ -375,93 +615,228 @@
     const toolButtons = new Map();
     const toolWraps = new Map();
     const colorSwatchButtons = [];
+    const connectorButtons = [];
+    let renderedConnectorKind = "arrow";
 
-    function initToolbar() {
-      drawToolsEl.textContent = "";
-      colorSwatchButtons.length = 0;
-      for (const td of TOOL_DEFS) {
-        if (td.id === "eraser") {
-          undoBtn = document.createElement("button");
-          undoBtn.type = "button";
-          undoBtn.className = "diag-btn";
-          undoBtn.title = "Undo last drawing action (Ctrl+Z)";
-          undoBtn.setAttribute("aria-label", "Undo last drawing action");
-          undoBtn.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
-          undoBtn.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            undoLastAction();
-          });
-          drawToolsEl.appendChild(undoBtn);
-        }
-        const hasColor = COLOR_TOOLS.has(td.id);
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "diag-btn";
-        btn.title = td.title;
-        btn.setAttribute("aria-label", td.title);
-        btn.innerHTML = td.svg;
-        btn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          if (hasColor) {
-            if (drawTool !== td.id) {
-              drawTool = td.id;
-              colorPickerTool = td.id;
-            } else {
-              colorPickerTool = colorPickerTool === td.id ? null : td.id;
-            }
+    function createSepEl() {
+      const sep = document.createElement("span");
+      sep.className = "sep";
+      sep.textContent = "·";
+      return sep;
+    }
+
+    function createUndoButton(titleText) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "diag-btn";
+      b.title = titleText;
+      b.setAttribute("aria-label", titleText);
+      b.innerHTML = UNDO_SVG;
+      b.addEventListener("click", (ev) => {
+        if (ev.stopPropagation) ev.stopPropagation();
+        undoLastAction();
+      });
+      return b;
+    }
+
+    function appendSvgToolButton(td) {
+      const hasColor = COLOR_TOOLS.has(td.id);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "diag-btn";
+      btn.title = td.title;
+      btn.setAttribute("aria-label", td.title);
+      btn.innerHTML = td.svg;
+      btn.addEventListener("click", (ev) => {
+        if (ev.stopPropagation) ev.stopPropagation();
+        cancelPointerAction();
+        if (areaSession) clearAreaSession(true);
+        if (hasColor) {
+          if (drawTool !== td.id) {
+            drawTool = td.id;
+            openPickerTool = td.id;
           } else {
-            colorPickerTool = null;
-            drawTool = drawTool === td.id ? null : td.id;
+            openPickerTool = openPickerTool === td.id ? null : td.id;
           }
+        } else {
+          openPickerTool = null;
+          drawTool = drawTool === td.id ? null : td.id;
+        }
+        saveDrawTool(drawTool);
+        renderToolbar();
+        renderSvgOnly();
+      });
+      toolButtons.set(td.id, btn);
+
+      if (hasColor) {
+        const wrap = document.createElement("span");
+        wrap.className = "diag-tool-wrap";
+        wrap.appendChild(btn);
+
+        const pop = document.createElement("div");
+        pop.className = "color-popover";
+        pop.setAttribute("role", "group");
+        pop.setAttribute("aria-label", "Line color");
+        for (const cd of COLOR_DEFS) {
+          const sw = document.createElement("button");
+          sw.type = "button";
+          sw.className = "color-swatch";
+          sw.dataset.color = cd.id;
+          sw.title = cd.title;
+          sw.setAttribute("aria-label", cd.title);
+          const dot = document.createElement("span");
+          dot.className = "swatch-dot";
+          sw.appendChild(dot);
+          sw.addEventListener("click", (ev) => {
+            if (ev.stopPropagation) ev.stopPropagation();
+            if (areaSession) clearAreaSession(true);
+            drawColor = cd.id;
+            drawTool = td.id;
+            openPickerTool = null;
+            saveDrawColor(drawColor);
+            saveDrawTool(drawTool);
+            renderToolbar();
+          });
+          pop.appendChild(sw);
+          colorSwatchButtons.push(sw);
+        }
+        wrap.appendChild(pop);
+        drawToolsEl.appendChild(wrap);
+        toolWraps.set(td.id, wrap);
+      } else {
+        drawToolsEl.appendChild(btn);
+      }
+    }
+
+    function appendAsciiPlainButton(id, title, svg) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "diag-btn";
+      btn.title = title;
+      btn.setAttribute("aria-label", title);
+      btn.innerHTML = svg;
+      btn.addEventListener("click", (ev) => {
+        if (ev.stopPropagation) ev.stopPropagation();
+        const prevTool = drawTool;
+        cancelPointerAction();
+        if (prevTool === "ascii-move") {
+          clearAreaSession(true);
+        }
+        openPickerTool = null;
+        drawTool = drawTool === id ? null : id;
+        selectedStrokeId = null;
+        saveDrawTool(drawTool);
+        if (drawTool === "ascii-move" && prevTool !== "ascii-move") {
+          adoptInitialAreaIfAny();
+        }
+        renderToolbar();
+        renderSvgOnly();
+      });
+      toolButtons.set(id, btn);
+      asciiToolsEl.appendChild(btn);
+    }
+
+    function appendAsciiConnectorButton() {
+      const title = "Text arrow or line (drag on grid to draw, click again for arrow/line)";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "diag-btn";
+      btn.title = title;
+      btn.setAttribute("aria-label", title);
+      renderedConnectorKind = connectorKind;
+      btn.innerHTML = connectorKind === "line" ? ASCII_LINE_STRAIGHT_SVG : ASCII_ARROW_STRAIGHT_SVG;
+      btn.addEventListener("click", (ev) => {
+        if (ev.stopPropagation) ev.stopPropagation();
+        const prevTool = drawTool;
+        cancelPointerAction();
+        if (prevTool === "ascii-move") {
+          clearAreaSession(true);
+        }
+        const isActive = drawTool === "ascii-arrow" || drawTool === "ascii-line";
+        if (!isActive) {
+          drawTool = "ascii-" + connectorKind;
+          openPickerTool = "ascii-connector";
+        } else {
+          openPickerTool = openPickerTool === "ascii-connector" ? null : "ascii-connector";
+        }
+        selectedStrokeId = null;
+        saveDrawTool(drawTool);
+        renderToolbar();
+        renderSvgOnly();
+      });
+      toolButtons.set("ascii-connector", btn);
+
+      const wrap = document.createElement("span");
+      wrap.className = "diag-tool-wrap";
+      wrap.appendChild(btn);
+
+      const pop = document.createElement("div");
+      pop.className = "ascii-popover";
+      pop.setAttribute("role", "group");
+      pop.setAttribute("aria-label", "Connector type");
+      for (const cd of CONNECTOR_DEFS) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "ascii-pop-btn";
+        b.dataset.connector = cd.id;
+        b.title = cd.title;
+        b.setAttribute("aria-label", cd.title);
+        b.innerHTML = cd.html;
+        b.addEventListener("click", (ev) => {
+          if (ev.stopPropagation) ev.stopPropagation();
+          cancelPointerAction();
+          if (drawTool === "ascii-move") {
+            clearAreaSession(true);
+          }
+          connectorKind = cd.id;
+          drawTool = "ascii-" + connectorKind;
+          openPickerTool = null;
+          selectedStrokeId = null;
+          saveAsciiConnector(connectorKind);
           saveDrawTool(drawTool);
           renderToolbar();
           renderSvgOnly();
         });
-        toolButtons.set(td.id, btn);
-
-        if (hasColor) {
-          const wrap = document.createElement("span");
-          wrap.className = "diag-tool-wrap";
-          wrap.appendChild(btn);
-
-          const pop = document.createElement("div");
-          pop.className = "color-popover";
-          pop.setAttribute("role", "group");
-          pop.setAttribute("aria-label", "Line color");
-          for (const cd of COLOR_DEFS) {
-            const sw = document.createElement("button");
-            sw.type = "button";
-            sw.className = "color-swatch";
-            sw.dataset.color = cd.id;
-            sw.title = cd.title;
-            sw.setAttribute("aria-label", cd.title);
-            const dot = document.createElement("span");
-            dot.className = "swatch-dot";
-            sw.appendChild(dot);
-            sw.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              drawColor = cd.id;
-              drawTool = td.id;
-              colorPickerTool = null;
-              saveDrawColor(drawColor);
-              saveDrawTool(drawTool);
-              renderToolbar();
-            });
-            pop.appendChild(sw);
-            colorSwatchButtons.push(sw);
-          }
-          wrap.appendChild(pop);
-          drawToolsEl.appendChild(wrap);
-          toolWraps.set(td.id, wrap);
-        } else {
-          drawToolsEl.appendChild(btn);
-        }
+        pop.appendChild(b);
+        connectorButtons.push(b);
       }
+      wrap.appendChild(pop);
+      asciiToolsEl.appendChild(wrap);
+      toolWraps.set("ascii-connector", wrap);
+    }
 
-      const sep = document.createElement("span");
-      sep.className = "sep";
-      sep.textContent = "·";
-      drawToolsEl.appendChild(sep);
+    function initToolbar() {
+      drawToolsEl.textContent = "";
+      if (asciiToolsEl) asciiToolsEl.textContent = "";
+      toolButtons.clear();
+      toolWraps.clear();
+      colorSwatchButtons.length = 0;
+      connectorButtons.length = 0;
+      undoBtn = null;
+      asciiUndoBtn = null;
+      renderedConnectorKind = connectorKind;
+
+      for (const td of SVG_TOOL_DEFS) {
+        if (td.id === "eraser") {
+          undoBtn = createUndoButton("Undo last drawing action (Ctrl+Z)");
+          drawToolsEl.appendChild(undoBtn);
+        }
+        appendSvgToolButton(td);
+      }
+      drawToolsEl.appendChild(createSepEl());
+
+      if (asciiToolsEl) {
+        appendAsciiPlainButton("ascii-box", "Text box (drag on grid to draw)", ASCII_BOX_SVG);
+        appendAsciiConnectorButton();
+        appendAsciiPlainButton(
+          "ascii-move",
+          "Select & move 2D text area (drag to select, drag inside or press Arrows to move, Enter to apply, Esc to cancel)",
+          ASCII_MOVE_SVG
+        );
+        asciiUndoBtn = createUndoButton("Undo last diagram action (Ctrl+Z)");
+        asciiToolsEl.appendChild(asciiUndoBtn);
+        asciiToolsEl.appendChild(createSepEl());
+      }
     }
 
     function strokeColorVar(color) {
@@ -470,36 +845,77 @@
 
     function renderToolbar() {
       const blocked = isLocked();
-      const effectiveOpen = drawOpen && !blocked;
-      drawBtn.classList.toggle("active", effectiveOpen);
-      drawBtn.setAttribute("aria-pressed", String(effectiveOpen));
-      drawBar.classList.toggle("open", effectiveOpen);
-      drawSvg.classList.toggle("draw-open", effectiveOpen);
-      const isDrawingTool = effectiveOpen && COLOR_TOOLS.has(drawTool);
-      const isEraser = effectiveOpen && drawTool === "eraser";
-      drawSvg.classList.toggle("placing", isDrawingTool || isEraser);
+      const effectiveDrawOpen = drawOpen && !blocked;
+      const effectiveAsciiOpen = asciiOpen && !blocked;
+      const anyOpen = effectiveDrawOpen || effectiveAsciiOpen;
+      const isDrawingTool = effectiveDrawOpen && COLOR_TOOLS.has(drawTool);
+      const isEraser = effectiveDrawOpen && drawTool === "eraser";
+      const isAsciiTool = effectiveAsciiOpen && ASCII_TOOLS.has(drawTool);
+      const isAsciiMove = effectiveAsciiOpen && drawTool === "ascii-move";
+
+      drawBtn.classList.toggle("active", effectiveDrawOpen);
+      drawBtn.setAttribute("aria-pressed", String(effectiveDrawOpen));
+      drawBar.classList.toggle("open", effectiveDrawOpen);
+      if (asciiBtn) {
+        asciiBtn.classList.toggle("active", effectiveAsciiOpen);
+        asciiBtn.setAttribute("aria-pressed", String(effectiveAsciiOpen));
+      }
+      if (asciiBar) {
+        asciiBar.classList.toggle("open", effectiveAsciiOpen);
+      }
+      drawSvg.classList.toggle("draw-open", effectiveDrawOpen);
+      drawSvg.classList.toggle("placing", isDrawingTool || isEraser || isAsciiTool);
       drawSvg.classList.toggle("tool-draw", isDrawingTool);
-      drawSvg.classList.toggle("tool-select", effectiveOpen && drawTool === "select");
       drawSvg.classList.toggle("tool-eraser", isEraser);
-      drawSvg.classList.toggle("shift-held", effectiveOpen && shiftHeld);
+      drawSvg.classList.toggle("tool-ascii", isAsciiTool);
+      drawSvg.classList.toggle("tool-ascii-move", isAsciiMove);
+      drawSvg.classList.toggle("shift-held", effectiveDrawOpen && shiftHeld);
+      if (!isAsciiMove) {
+        hideAreaOverlayIfShown();
+      }
+      if (isAsciiTool && opts.onEnsureNoWrap) {
+        opts.onEnsureNoWrap();
+      }
+
+      const connBtn = toolButtons.get("ascii-connector");
+      if (connBtn && renderedConnectorKind !== connectorKind) {
+        renderedConnectorKind = connectorKind;
+        connBtn.innerHTML = connectorKind === "line" ? ASCII_LINE_STRAIGHT_SVG : ASCII_ARROW_STRAIGHT_SVG;
+      }
+
       for (const [id, btn] of toolButtons) {
-        const active = effectiveOpen && drawTool === id;
+        let active = false;
+        if (id === "ascii-connector") {
+          active = effectiveAsciiOpen && (drawTool === "ascii-arrow" || drawTool === "ascii-line");
+        } else if (ASCII_TOOLS.has(id)) {
+          active = effectiveAsciiOpen && drawTool === id;
+        } else {
+          active = effectiveDrawOpen && drawTool === id;
+        }
         btn.classList.toggle("active", active);
+        btn.setAttribute("aria-pressed", String(active));
         if (COLOR_TOOLS.has(id)) {
           btn.style.color = active ? strokeColorVar(drawColor) : "";
         }
       }
       for (const [id, wrap] of toolWraps) {
-        wrap.classList.toggle("picker-open", effectiveOpen && colorPickerTool === id);
+        const barOpen = id === "ascii-connector" ? effectiveAsciiOpen : effectiveDrawOpen;
+        wrap.classList.toggle("picker-open", anyOpen && barOpen && openPickerTool === id);
       }
       for (const sw of colorSwatchButtons) {
         const active = sw.dataset.color === drawColor;
         sw.classList.toggle("active", active);
         sw.setAttribute("aria-pressed", String(active));
       }
-      if (undoBtn) {
-        undoBtn.disabled = blocked || undoStack.length === 0;
+      for (const cb of connectorButtons) {
+        const active = cb.dataset.connector === connectorKind;
+        cb.classList.toggle("active", active);
+        cb.setAttribute("aria-pressed", String(active));
       }
+      const hasPendingNudge = Boolean(areaSession && areaSession.lifted);
+      const undoDisabled = blocked || (undoStack.length === 0 && !hasPendingNudge);
+      if (undoBtn) undoBtn.disabled = undoDisabled;
+      if (asciiUndoBtn) asciiUndoBtn.disabled = undoDisabled;
     }
 
     function createArrowHeadEl(p1, p2, colorVar, strokeWidth) {
@@ -525,11 +941,11 @@
       if (isTouchBlocked(ev) || activeDrawAction) return;
       if (opts.isPinching && opts.isPinching()) return;
       if (!COLOR_TOOLS.has(drawTool)) return;
-      ev.preventDefault();
-      ev.stopPropagation();
+      if (ev.preventDefault) ev.preventDefault();
+      if (ev.stopPropagation) ev.stopPropagation();
       editor.blur();
-      if (colorPickerTool) {
-        colorPickerTool = null;
+      if (openPickerTool) {
+        openPickerTool = null;
         renderToolbar();
       }
       const pt = clientToDocPoint(ev.clientX, ev.clientY);
@@ -546,6 +962,97 @@
       };
       renderSvgOnly();
       updatePreviewStroke(activeDrawAction);
+    }
+
+    function startAsciiPointerDown(ev) {
+      if (isLocked() || ev.button !== 0 || !asciiOpen) return;
+      if (isTouchBlocked(ev) || activeDrawAction) return;
+      if (opts.isPinching && opts.isPinching()) return;
+      const ascii = getAscii();
+      if (!ascii) return;
+      if (ev.preventDefault) ev.preventDefault();
+      if (ev.stopPropagation) ev.stopPropagation();
+      editor.blur();
+      if (openPickerTool) {
+        openPickerTool = null;
+        renderToolbar();
+      }
+      selectedStrokeId = null;
+      const cell = readCellFromPoint(ev.clientX, ev.clientY);
+
+      if (drawTool === "ascii-move") {
+        if (areaSession && areaSession.rect && isCellInRect(cell.row, cell.col, areaSession.rect)) {
+          if (!areaSession.lifted) {
+            const baseText = opts.getText ? String(opts.getText()) : "";
+            const lifted = ascii.liftArea(baseText, areaSession.rect);
+            if (!lifted) return;
+            areaSession.lifted = lifted;
+            areaSession.baseText = baseText;
+            areaSession.previewText = baseText;
+            areaSession.dRow = 0;
+            areaSession.dCol = 0;
+          }
+          drawSvg.classList.add("ascii-move-dragging");
+          syncAreaOverlay();
+          renderToolbar();
+          activeDrawAction = {
+            kind: "ascii-area-drag",
+            pointerId: ev.pointerId,
+            startRow: cell.row,
+            startCol: cell.col,
+            lastRow: cell.row,
+            lastCol: cell.col,
+            startDRow: areaSession.dRow,
+            startDCol: areaSession.dCol,
+          };
+        } else {
+          if (areaSession && areaSession.lifted) {
+            commitAreaLift();
+          }
+          const rect = {
+            top: cell.row,
+            bottom: cell.row,
+            left: cell.col,
+            right: cell.col + 1,
+          };
+          areaSession = {
+            rect,
+            lifted: null,
+            baseText: null,
+            previewText: null,
+            dRow: 0,
+            dCol: 0,
+          };
+          drawSvg.classList.remove("ascii-move-hover", "ascii-move-dragging");
+          syncAreaOverlay();
+          renderToolbar();
+          activeDrawAction = {
+            kind: "ascii-area-select",
+            pointerId: ev.pointerId,
+            anchorRow: cell.row,
+            anchorCol: cell.col,
+            lastRow: cell.row,
+            lastCol: cell.col,
+          };
+        }
+        return;
+      }
+
+      if (areaSession) {
+        clearAreaSession(true);
+      }
+      const baseText = opts.getText ? String(opts.getText()) : "";
+      activeDrawAction = {
+        kind: "ascii-shape",
+        tool: drawTool,
+        pointerId: ev.pointerId,
+        baseText,
+        previewText: baseText,
+        r1: cell.row,
+        c1: cell.col,
+        r2: cell.row,
+        c2: cell.col,
+      };
     }
 
     function updatePreviewStroke(act) {
@@ -614,9 +1121,10 @@
 
         g.addEventListener("pointerdown", (ev) => {
           if (isLocked() || ev.button !== 0 || isTouchBlocked(ev) || activeDrawAction) return;
-          if (drawTool === "eraser") {
-            ev.stopPropagation();
-            ev.preventDefault();
+          if (asciiOpen || ASCII_TOOLS.has(drawTool)) return;
+          if (drawOpen && drawTool === "eraser") {
+            if (ev.stopPropagation) ev.stopPropagation();
+            if (ev.preventDefault) ev.preventDefault();
             editor.blur();
             const removed = deleteStroke(s.id, true);
             activeDrawAction = {
@@ -627,12 +1135,15 @@
             };
             return;
           }
-          if (ev.shiftKey || !drawTool || drawTool === "select") {
-            ev.stopPropagation();
-            ev.preventDefault();
+          if (ev.shiftKey || (drawOpen && !drawTool)) {
+            if (ev.stopPropagation) ev.stopPropagation();
+            if (ev.preventDefault) ev.preventDefault();
             editor.blur();
-            drawOpen = true;
-            colorPickerTool = null;
+            if (!drawOpen) {
+              drawOpen = true;
+              saveDrawOpen(true);
+            }
+            openPickerTool = null;
             selectedStrokeId = s.id;
             renderToolbar();
             renderSvgOnly();
@@ -648,7 +1159,7 @@
             };
             return;
           }
-          if (COLOR_TOOLS.has(drawTool)) {
+          if (drawOpen && COLOR_TOOLS.has(drawTool)) {
             startNewStroke(ev);
           }
         });
@@ -672,73 +1183,205 @@
       if (drawOpen) {
         exitDrawMode();
       } else {
+        cancelPointerAction();
+        if (areaSession) clearAreaSession(true);
+        if (asciiOpen) {
+          asciiOpen = false;
+          saveAsciiOpen(false);
+        }
+        openPickerTool = null;
         drawOpen = true;
         saveDrawOpen(true);
-        if (!drawTool) drawTool = "pen";
+        if (!SVG_TOOLS.has(drawTool)) {
+          drawTool = "pen";
+        }
         saveDrawTool(drawTool);
         editor.blur();
         render();
       }
     }
 
+    function toggleAsciiMode() {
+      if (isLocked()) return;
+      if (asciiOpen) {
+        exitDrawMode();
+      } else {
+        cancelPointerAction();
+        if (drawOpen) {
+          drawOpen = false;
+          saveDrawOpen(false);
+        }
+        selectedStrokeId = null;
+        openPickerTool = null;
+        asciiOpen = true;
+        saveAsciiOpen(true);
+        if (!ASCII_TOOLS.has(drawTool)) {
+          drawTool = "ascii-box";
+        }
+        saveDrawTool(drawTool);
+        editor.blur();
+        if (drawTool === "ascii-move") {
+          adoptInitialAreaIfAny();
+        }
+        render();
+      }
+    }
+
     function pauseDrawingForText() {
-      if (!drawTool && !selectedStrokeId && !colorPickerTool) return;
+      cancelPointerAction();
+      if (areaSession) clearAreaSession(true);
+      if (!drawTool && !selectedStrokeId && !openPickerTool) return;
       drawTool = null;
       saveDrawTool(null);
-      colorPickerTool = null;
+      openPickerTool = null;
       selectedStrokeId = null;
       render();
     }
 
     function exitDrawMode() {
-      if (!drawOpen && !drawTool && !selectedStrokeId && !colorPickerTool) return;
+      cancelPointerAction();
+      if (areaSession) clearAreaSession(true);
+      if (!drawOpen && !asciiOpen && !drawTool && !selectedStrokeId && !openPickerTool) return;
       drawOpen = false;
+      asciiOpen = false;
       saveDrawOpen(false);
+      saveAsciiOpen(false);
       drawTool = null;
       saveDrawTool(null);
-      colorPickerTool = null;
+      openPickerTool = null;
       selectedStrokeId = null;
       render();
     }
 
     function resetSession() {
       cancelActiveAction();
+      clearAreaSession(false);
       undoStack.length = 0;
       pendingDrawRender = false;
-      colorPickerTool = null;
+      openPickerTool = null;
       selectedStrokeId = null;
       render();
     }
 
     function handleKeydown(e) {
       if (isLocked()) return false;
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === "z" || e.code === "KeyZ")) {
-        if (undoStack.length) {
-          e.preventDefault();
+      const mod = Boolean(e.ctrlKey || e.metaKey);
+      const key = e.key || "";
+      if (mod && !e.altKey && !e.shiftKey && (key.toLowerCase() === "z" || e.code === "KeyZ")) {
+        if (undoStack.length || (areaSession && areaSession.lifted)) {
+          if (e.preventDefault) e.preventDefault();
           undoLastAction();
           return true;
         }
       }
-      if (selectedStrokeId && (e.key === "Delete" || e.key === "Backspace")) {
-        e.preventDefault();
+
+      if (asciiOpen && drawTool === "ascii-move" && areaSession && areaSession.rect && !activeDrawAction) {
+        if (!mod && !e.altKey && (key === "ArrowUp" || key === "ArrowDown" || key === "ArrowLeft" || key === "ArrowRight")) {
+          const ascii = getAscii();
+          if (!ascii) return false;
+          if (e.preventDefault) e.preventDefault();
+          if (!areaSession.lifted) {
+            const baseText = opts.getText ? String(opts.getText()) : "";
+            const lifted = ascii.liftArea(baseText, areaSession.rect);
+            if (!lifted) return true;
+            areaSession.lifted = lifted;
+            areaSession.baseText = baseText;
+            areaSession.previewText = baseText;
+            areaSession.dRow = 0;
+            areaSession.dCol = 0;
+          }
+          let stepR = 0;
+          let stepC = 0;
+          if (key === "ArrowUp") stepR = -1;
+          else if (key === "ArrowDown") stepR = 1;
+          else if (key === "ArrowLeft") stepC = -1;
+          else if (key === "ArrowRight") stepC = 1;
+          const moved = ascii.moveArea(areaSession.lifted, areaSession.dRow + stepR, areaSession.dCol + stepC);
+          if (moved) {
+            areaSession.rect = moved.rect;
+            areaSession.dRow = moved.dRow;
+            areaSession.dCol = moved.dCol;
+            areaSession.previewText = moved.text;
+            if (opts.onAsciiPreview) opts.onAsciiPreview(areaSession.baseText, moved.text);
+            syncAreaOverlay();
+            renderToolbar();
+          }
+          return true;
+        }
+        if (!mod && !e.altKey && key === "Enter") {
+          if (e.preventDefault) e.preventDefault();
+          if (areaSession.lifted) {
+            commitAreaLift();
+          }
+          clearAreaSession(false);
+          renderToolbar();
+          return true;
+        }
+        if (!mod && !e.altKey && (key === "Delete" || key === "Backspace")) {
+          const ascii = getAscii();
+          if (!ascii) return false;
+          if (e.preventDefault) e.preventDefault();
+          if (areaSession.lifted) {
+            commitAreaLift();
+          }
+          const rectToClear = areaSession.rect;
+          const before = opts.getText ? String(opts.getText()) : "";
+          const after = ascii.clearArea(before, rectToClear);
+          if (after !== before && opts.onAsciiCommit && opts.onAsciiCommit(before, after)) {
+            pushUndo({ kind: "ascii", before, after });
+          }
+          clearAreaSession(false);
+          renderToolbar();
+          return true;
+        }
+      }
+
+      if (!mod && !e.altKey && selectedStrokeId && (key === "Delete" || key === "Backspace")) {
+        if (e.preventDefault) e.preventDefault();
         deleteStroke(selectedStrokeId);
         return true;
       }
-      if (e.key === "Escape" && (drawOpen || selectedStrokeId)) {
-        exitDrawMode();
-        return true;
+
+      if (key === "Escape") {
+        if (activeDrawAction) {
+          if (e.preventDefault) e.preventDefault();
+          cancelPointerAction();
+          return true;
+        }
+        if (openPickerTool) {
+          if (e.preventDefault) e.preventDefault();
+          openPickerTool = null;
+          renderToolbar();
+          return true;
+        }
+        if (areaSession) {
+          if (e.preventDefault) e.preventDefault();
+          clearAreaSession(false);
+          renderToolbar();
+          return true;
+        }
+        if (drawOpen || asciiOpen || selectedStrokeId) {
+          exitDrawMode();
+          return true;
+        }
       }
       return false;
     }
 
     drawSvg.addEventListener("pointerdown", (ev) => {
-      if (isLocked() || ev.button !== 0 || ev.target !== drawSvg || !drawOpen) return;
+      if (isLocked() || ev.button !== 0 || (!drawOpen && !asciiOpen)) return;
       if (isTouchBlocked(ev) || activeDrawAction) return;
+      if (asciiOpen && ASCII_TOOLS.has(drawTool)) {
+        startAsciiPointerDown(ev);
+        return;
+      }
+      if (!drawOpen) return;
+      if (ev.target && ev.target !== drawSvg) return;
       if (COLOR_TOOLS.has(drawTool)) {
         startNewStroke(ev);
       } else if (drawTool === "eraser") {
-        ev.preventDefault();
-        ev.stopPropagation();
+        if (ev.preventDefault) ev.preventDefault();
+        if (ev.stopPropagation) ev.stopPropagation();
         editor.blur();
         activeDrawAction = { kind: "erase", pointerId: ev.pointerId, changed: false, erased: [] };
       } else if (selectedStrokeId) {
@@ -747,12 +1390,26 @@
       }
     });
 
+    drawSvg.addEventListener("pointermove", (ev) => {
+      if (activeDrawAction || !asciiOpen || isLocked() || drawTool !== "ascii-move") return;
+      if (!areaSession || !areaSession.rect) {
+        drawSvg.classList.remove("ascii-move-hover");
+        return;
+      }
+      const cell = readCellFromPoint(ev.clientX, ev.clientY);
+      drawSvg.classList.toggle("ascii-move-hover", isCellInRect(cell.row, cell.col, areaSession.rect));
+    });
+
+    drawSvg.addEventListener("pointerleave", () => {
+      drawSvg.classList.remove("ascii-move-hover");
+    });
+
     window.addEventListener("pointerdown", (ev) => {
       if (ev.pointerType === "touch") {
         activeTouchPointers.add(ev.pointerId);
         if (activeTouchPointers.size > 1 || !ev.isPrimary) {
           multiTouchBlocked = true;
-          cancelActiveAction();
+          cancelPointerAction();
         }
       }
     }, { capture: true });
@@ -760,7 +1417,7 @@
     window.addEventListener("touchstart", (ev) => {
       if (ev.touches.length > 1) {
         multiTouchBlocked = true;
-        cancelActiveAction();
+        cancelPointerAction();
       }
     }, { capture: true, passive: true });
 
@@ -778,7 +1435,73 @@
       const act = activeDrawAction;
       if (ev.pointerId !== act.pointerId) return;
       if (ev.pointerType === "touch" && (activeTouchPointers.size > 1 || multiTouchBlocked)) {
-        cancelActiveAction();
+        cancelPointerAction();
+        return;
+      }
+      if (act.kind === "ascii-shape") {
+        const cell = readCellFromPoint(ev.clientX, ev.clientY);
+        maybeExpandForPoint(cell.docX, cell.docY, ev.clientX, ev.clientY);
+        const r2 = cell.row;
+        const c2 = cell.col;
+        if (r2 === act.r2 && c2 === act.c2) return;
+        act.r2 = r2;
+        act.c2 = c2;
+        const ascii = getAscii();
+        if (!ascii) return;
+        let nextText = act.baseText;
+        if (act.tool === "ascii-box") {
+          nextText = ascii.drawBox(act.baseText, act.r1, act.c1, r2, c2, "unicode");
+        } else if (act.tool === "ascii-line") {
+          nextText = ascii.drawLine(act.baseText, act.r1, act.c1, r2, c2, "unicode");
+        } else if (act.tool === "ascii-arrow") {
+          nextText = ascii.drawArrow(act.baseText, act.r1, act.c1, r2, c2, "unicode");
+        }
+        act.previewText = nextText;
+        if (opts.onAsciiPreview) opts.onAsciiPreview(act.baseText, nextText);
+        return;
+      }
+      if (act.kind === "ascii-area-select") {
+        const cell = readCellFromPoint(ev.clientX, ev.clientY);
+        maybeExpandForPoint(cell.docX, cell.docY, ev.clientX, ev.clientY);
+        if (cell.row === act.lastRow && cell.col === act.lastCol) return;
+        act.lastRow = cell.row;
+        act.lastCol = cell.col;
+        const rect = {
+          top: Math.min(act.anchorRow, cell.row),
+          bottom: Math.max(act.anchorRow, cell.row),
+          left: Math.min(act.anchorCol, cell.col),
+          right: Math.max(act.anchorCol, cell.col) + 1,
+        };
+        areaSession = {
+          rect,
+          lifted: null,
+          baseText: null,
+          previewText: null,
+          dRow: 0,
+          dCol: 0,
+        };
+        syncAreaOverlay();
+        return;
+      }
+      if (act.kind === "ascii-area-drag") {
+        const cell = readCellFromPoint(ev.clientX, ev.clientY);
+        maybeExpandForPoint(cell.docX, cell.docY, ev.clientX, ev.clientY);
+        if (cell.row === act.lastRow && cell.col === act.lastCol) return;
+        act.lastRow = cell.row;
+        act.lastCol = cell.col;
+        if (!areaSession || !areaSession.lifted) return;
+        const ascii = getAscii();
+        if (!ascii) return;
+        const rawDRow = act.startDRow + (cell.row - act.startRow);
+        const rawDCol = act.startDCol + (cell.col - act.startCol);
+        const moved = ascii.moveArea(areaSession.lifted, rawDRow, rawDCol);
+        if (!moved) return;
+        areaSession.rect = moved.rect;
+        areaSession.dRow = moved.dRow;
+        areaSession.dCol = moved.dCol;
+        areaSession.previewText = moved.text;
+        if (opts.onAsciiPreview) opts.onAsciiPreview(areaSession.baseText, moved.text);
+        syncAreaOverlay();
         return;
       }
       if (act.kind === "draw-stroke") {
@@ -851,6 +1574,39 @@
       if (!activeDrawAction || ev.pointerId !== activeDrawAction.pointerId) return;
       const act = activeDrawAction;
       activeDrawAction = null;
+      if (act.kind === "ascii-shape") {
+        if (act.previewText !== act.baseText) {
+          const committed = opts.onAsciiCommit ? Boolean(opts.onAsciiCommit(act.baseText, act.previewText)) : false;
+          if (committed) {
+            pushUndo({ kind: "ascii", before: act.baseText, after: act.previewText });
+          }
+        } else if (opts.onAsciiCancel) {
+          opts.onAsciiCancel();
+        }
+        pendingDrawRender = false;
+        render();
+        return;
+      }
+      if (act.kind === "ascii-area-select") {
+        const cell = readCellFromPoint(ev.clientX, ev.clientY);
+        drawSvg.classList.toggle("ascii-move-hover", Boolean(areaSession && isCellInRect(cell.row, cell.col, areaSession.rect)));
+        if (pendingDrawRender) {
+          pendingDrawRender = false;
+          render();
+        }
+        return;
+      }
+      if (act.kind === "ascii-area-drag") {
+        drawSvg.classList.remove("ascii-move-dragging");
+        commitAreaLift();
+        const cell = readCellFromPoint(ev.clientX, ev.clientY);
+        drawSvg.classList.toggle("ascii-move-hover", Boolean(areaSession && isCellInRect(cell.row, cell.col, areaSession.rect)));
+        if (pendingDrawRender) {
+          pendingDrawRender = false;
+          render();
+        }
+        return;
+      }
       if (act.kind === "draw-stroke") {
         if (act.previewG) act.previewG.remove();
         let pts = act.pts;
@@ -905,7 +1661,7 @@
     window.addEventListener("pointercancel", (ev) => {
       releaseTouchPointer(ev);
       if (activeDrawAction && ev.pointerId === activeDrawAction.pointerId) {
-        cancelActiveAction();
+        cancelPointerAction();
       }
     });
 
@@ -924,15 +1680,18 @@
     window.addEventListener("blur", () => {
       activeTouchPointers.clear();
       multiTouchBlocked = false;
-      cancelActiveAction();
+      cancelPointerAction();
       if (shiftHeld) {
         shiftHeld = false;
         drawSvg.classList.remove("shift-held");
       }
     });
     window.addEventListener("pointerdown", (ev) => {
-      if (colorPickerTool && !drawBar.contains(ev.target)) {
-        colorPickerTool = null;
+      if (!openPickerTool) return;
+      const inDrawBar = Boolean(drawBar && drawBar.contains && drawBar.contains(ev.target));
+      const inAsciiBar = Boolean(asciiBar && asciiBar.contains && asciiBar.contains(ev.target));
+      if (!inDrawBar && !inAsciiBar) {
+        openPickerTool = null;
         renderToolbar();
       }
     });
@@ -940,11 +1699,25 @@
     initToolbar();
     renderToolbar();
     drawBtn.addEventListener("click", toggleDrawMode);
+    if (asciiBtn) asciiBtn.addEventListener("click", toggleAsciiMode);
 
-    return { render, toggleDrawMode, pauseDrawingForText, exitDrawMode, cancelActiveAction, resetSession, handleKeydown };
+    return {
+      render,
+      toggleDrawMode,
+      toggleAsciiMode,
+      pauseDrawingForText,
+      exitDrawMode,
+      cancelActiveAction,
+      resetSession,
+      handleKeydown,
+      pushAsciiUndo,
+      undoLastAction,
+      isAsciiToolActive,
+    };
   }
 
-  window.CoopadDiagrams = {
+  const root = typeof window !== "undefined" && window ? window : globalThis;
+  root.CoopadDiagrams = {
     STROKE_COLORS,
     simplifyPoints,
     strokePathD,

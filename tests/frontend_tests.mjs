@@ -2,17 +2,22 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { webcrypto } from "node:crypto";
 
+const asciiJs = fs.readFileSync(new URL("../static/ascii.js", import.meta.url), "utf8");
 const diagramsJs = fs.readFileSync(new URL("../static/diagrams.js", import.meta.url), "utf8");
 const appJs = fs.readFileSync(new URL("../static/app.js", import.meta.url), "utf8");
 const pileJs = fs.readFileSync(new URL("../static/pile.js", import.meta.url), "utf8");
 
 // Verify overall syntax of all frontend modules first.
+new Function(asciiJs);
 new Function(diagramsJs);
 new Function(appJs);
 new Function(pileJs);
 
-// Load CoopadDiagrams directly from static/diagrams.js.
+// Load CoopadAscii and CoopadDiagrams directly from static/ascii.js & static/diagrams.js.
 const stubWindow = {};
+new Function("window", asciiJs)(stubWindow);
+const ascii = stubWindow.CoopadAscii;
+assert.ok(ascii);
 new Function("window", diagramsJs)(stubWindow);
 const diagHelpers = stubWindow.CoopadDiagrams;
 
@@ -647,6 +652,723 @@ async function makeKey() {
   assert.equal(drawSvg.classList.contains("placing"), true);
   assert.equal(drawSvg.classList.contains("tool-draw"), true);
   assert.equal(drawSvg.classList.contains("draw-open"), true);
+}
+
+// 12. CoopadAscii grid helpers, selective trailing-space trimming, and UTF-16 surrogate-pair safety.
+{
+  // CRLF normalization & grid round-trip.
+  const crlfGrid = ascii.textToGrid("alpha\r\nbeta\r\n");
+  assert.deepEqual(crlfGrid, [
+    ["a", "l", "p", "h", "a"],
+    ["b", "e", "t", "a"],
+    [],
+  ]);
+  assert.equal(ascii.gridToText(crlfGrid), "alpha\nbeta\n");
+
+  // Selective trailing-space trimming: untouched rows keep trailing spaces, touched rows are trimmed.
+  const spacedGrid = ascii.textToGrid("keep   \ntrim   \nuntouched  ");
+  assert.equal(ascii.gridToText(spacedGrid), "keep   \ntrim   \nuntouched  ");
+  assert.equal(ascii.gridToText(spacedGrid, new Set([1])), "keep   \ntrim\nuntouched  ");
+  assert.equal(ascii.gridToText(spacedGrid, [1]), "keep   \ntrim\nuntouched  ");
+  assert.equal(ascii.gridToText(spacedGrid, "all"), "keep\ntrim\nuntouched");
+
+  // Code-point length and UTF-16 <-> code-point column mapping with surrogate pairs & Finnish letters.
+  const mixed = "a🚀bÄäÖö";
+  assert.equal(ascii.codePointLength("ÄäÖö"), 4);
+  assert.equal(ascii.codePointLength(mixed), 7);
+  assert.equal(mixed.length, 8); // 🚀 occupies 2 UTF-16 code units
+  assert.deepEqual(ascii.textToGrid(mixed), [["a", "🚀", "b", "Ä", "ä", "Ö", "ö"]]);
+
+  assert.equal(ascii.codePointColToUtf16(mixed, 0), 0);
+  assert.equal(ascii.codePointColToUtf16(mixed, 1), 1);
+  assert.equal(ascii.codePointColToUtf16(mixed, 2), 3);
+  assert.equal(ascii.codePointColToUtf16(mixed, 3), 4);
+  assert.equal(ascii.codePointColToUtf16(mixed, 7), 8);
+  assert.equal(ascii.codePointColToUtf16(mixed, 99), 8);
+  assert.equal(ascii.codePointColToUtf16(mixed, -5), 0);
+
+  assert.equal(ascii.utf16ToCodePointCol(mixed, 0), 0);
+  assert.equal(ascii.utf16ToCodePointCol(mixed, 1), 1);
+  // Mid-surrogate UTF-16 index (2, inside 🚀) must not split or jump past the emoji.
+  assert.equal(ascii.utf16ToCodePointCol(mixed, 2), 1);
+  assert.equal(ascii.utf16ToCodePointCol(mixed, 3), 2);
+  assert.equal(ascii.utf16ToCodePointCol(mixed, 4), 3);
+  assert.equal(ascii.utf16ToCodePointCol(mixed, 8), 7);
+
+  // ZWJ emoji sequence round-trips cleanly across every code-point boundary.
+  const zwjLine = "x👨‍👩‍👧‍👦y";
+  const zwjLen = ascii.codePointLength(zwjLine);
+  assert.equal(zwjLen, Array.from(zwjLine).length);
+  assert.equal(zwjLen, 9); // x + 7 code points in ZWJ family + y
+  for (let col = 0; col <= zwjLen; col++) {
+    const u16 = ascii.codePointColToUtf16(zwjLine, col);
+    assert.equal(ascii.utf16ToCodePointCol(zwjLine, u16), col);
+  }
+}
+
+// 13. CoopadAscii drawBox in Unicode & Classic ASCII + 4-bit junction merging.
+{
+  // Basic Unicode and Classic ASCII boxes (including reversed drag coordinates).
+  const uniBox = ascii.drawBox("", 0, 0, 2, 3, "unicode");
+  assert.equal(uniBox, "┌──┐\n│  │\n└──┘");
+  assert.equal(ascii.drawBox("", 2, 3, 0, 0, "unicode"), uniBox);
+  assert.equal(ascii.drawBox("", 0, 0, 1, 1, "unicode"), "┌┐\n└┘");
+
+  const asciiBox = ascii.drawBox("", 0, 0, 2, 3, "ascii");
+  assert.equal(asciiBox, "+--+\n|  |\n+--+");
+  assert.equal(ascii.drawBox("", 0, 0, 2, 3, { style: "ascii" }), asciiBox);
+
+  // Degenerate < 2x2 drags are safe no-ops.
+  assert.equal(ascii.drawBox("keep  ", 0, 0, 0, 5, "unicode"), "keep  ");
+  assert.equal(ascii.drawBox("keep  ", 0, 2, 4, 2, "ascii"), "keep  ");
+  assert.equal(ascii.drawBox("a\r\nb", 1, 1, 1, 1, "unicode"), "a\nb");
+
+  // Boxing around existing interior label text preserves the label without erasing it.
+  const labeledUni = ascii.drawBox("\n  Server", 0, 0, 2, 9, "unicode");
+  assert.equal(
+    labeledUni,
+    [
+      "┌────────┐",
+      "│ Server │",
+      "└────────┘",
+    ].join("\n")
+  );
+  const labeledAscii = ascii.drawBox("\n  Server", 0, 0, 2, 9, "ascii");
+  assert.equal(
+    labeledAscii,
+    [
+      "+--------+",
+      "| Server |",
+      "+--------+",
+    ].join("\n")
+  );
+
+  // Shared-wall and overlapping boxes merge cleanly into ┬, ┴, ├, ┤, ┼ (Unicode).
+  let gridUni = ascii.drawBox("", 0, 0, 2, 3, "unicode");
+  gridUni = ascii.drawBox(gridUni, 0, 3, 2, 6, "unicode");
+  assert.equal(
+    gridUni,
+    [
+      "┌──┬──┐",
+      "│  │  │",
+      "└──┴──┘",
+    ].join("\n")
+  );
+
+  gridUni = ascii.drawBox(gridUni, 2, 0, 4, 3, "unicode");
+  gridUni = ascii.drawBox(gridUni, 2, 3, 4, 6, "unicode");
+  assert.equal(
+    gridUni,
+    [
+      "┌──┬──┐",
+      "│  │  │",
+      "├──┼──┤",
+      "│  │  │",
+      "└──┴──┘",
+    ].join("\n")
+  );
+
+  // Staggered overlapping Unicode boxes create true ┼ crossings.
+  let overlapUni = ascii.drawBox("", 0, 0, 3, 4, "unicode");
+  overlapUni = ascii.drawBox(overlapUni, 1, 2, 4, 6, "unicode");
+  assert.equal(
+    overlapUni,
+    [
+      "┌───┐",
+      "│ ┌─┼─┐",
+      "│ │ │ │",
+      "└─┼─┘ │",
+      "  └───┘",
+    ].join("\n")
+  );
+
+  // Shared-wall and overlapping Classic ASCII boxes merge cleanly into '+'.
+  let gridAscii = ascii.drawBox("", 0, 0, 2, 3, "ascii");
+  gridAscii = ascii.drawBox(gridAscii, 0, 3, 2, 6, "ascii");
+  gridAscii = ascii.drawBox(gridAscii, 2, 0, 4, 3, "ascii");
+  gridAscii = ascii.drawBox(gridAscii, 2, 3, 4, 6, "ascii");
+  assert.equal(
+    gridAscii,
+    [
+      "+--+--+",
+      "|  |  |",
+      "+--+--+",
+      "|  |  |",
+      "+--+--+",
+    ].join("\n")
+  );
+}
+
+// 14. CoopadAscii drawLine & drawArrow: Straight/Diagonal and Smart Box-Wall Stop.
+{
+  // Degenerate zero-length drag is a no-op.
+  assert.equal(ascii.drawLine("abc", 1, 1, 1, 1, "unicode"), "abc");
+  assert.equal(ascii.drawArrow("abc", 1, 1, 1, 1, "ascii"), "abc");
+
+  // Straight horizontal & vertical lines + orthogonal crossing merging into ┼ / +.
+  let crossUni = ascii.drawLine("", 1, 0, 1, 4, "unicode");
+  assert.equal(crossUni, "\n─────");
+  crossUni = ascii.drawLine(crossUni, 0, 2, 2, 2, "unicode");
+  assert.equal(crossUni, "  │\n──┼──\n  │");
+
+  let crossAscii = ascii.drawLine("", 1, 0, 1, 4, "ascii");
+  assert.equal(crossAscii, "\n-----");
+  crossAscii = ascii.drawLine(crossAscii, 0, 2, 2, 2, "ascii");
+  assert.equal(crossAscii, "  |\n--+--\n  |");
+
+  // 45° diagonal lines (/ and \) and diagonal arrows.
+  assert.equal(
+    ascii.drawLine("", 0, 0, 3, 3, "unicode"),
+    "\\\n \\\n  \\\n   \\"
+  );
+  assert.equal(
+    ascii.drawLine("", 0, 3, 3, 0, "ascii"),
+    "   /\n  /\n /\n/"
+  );
+  assert.equal(
+    ascii.drawArrow("", 0, 0, 2, 2, "unicode"),
+    "\\\n \\\n  ►"
+  );
+  assert.equal(
+    ascii.drawArrow("", 0, 2, 2, 0, "ascii"),
+    "  /\n /\n<"
+  );
+
+  // Cardinal straight arrows in Unicode and Classic ASCII.
+  assert.equal(ascii.drawArrow("", 0, 0, 0, 3, "unicode"), "───►");
+  assert.equal(ascii.drawArrow("", 0, 3, 0, 0, "unicode"), "◄───");
+  assert.equal(ascii.drawArrow("", 0, 0, 2, 0, "unicode"), "│\n│\n▼");
+  assert.equal(ascii.drawArrow("", 2, 0, 0, 0, "unicode"), "▲\n│\n│");
+
+  assert.equal(ascii.drawArrow("", 0, 0, 0, 3, "ascii"), "--->");
+  assert.equal(ascii.drawArrow("", 0, 3, 0, 0, "ascii"), "<---");
+  assert.equal(ascii.drawArrow("", 0, 0, 2, 0, "ascii"), "|\n|\nv");
+  assert.equal(ascii.drawArrow("", 2, 0, 0, 0, "ascii"), "^\n|\n|");
+
+  // Smart box-wall stop: horizontal arrows stop one cell before │ / | walls.
+  const rightBoxUni = ascii.drawBox("", 0, 4, 2, 7, "unicode");
+  const hitLeftWall = ascii.drawArrow(rightBoxUni, 1, 0, 1, 4, "unicode");
+  assert.equal(
+    hitLeftWall,
+    [
+      "    ┌──┐",
+      "───►│  │",
+      "    └──┘",
+    ].join("\n")
+  );
+  const hitRightWall = ascii.drawArrow(rightBoxUni, 1, 10, 1, 7, "unicode");
+  assert.equal(
+    hitRightWall,
+    [
+      "    ┌──┐",
+      "    │  │◄──",
+      "    └──┘",
+    ].join("\n")
+  );
+
+  const rightBoxAscii = ascii.drawBox("", 0, 4, 2, 7, "ascii");
+  const hitAsciiWall = ascii.drawArrow(rightBoxAscii, 1, 0, 1, 4, "ascii");
+  assert.equal(
+    hitAsciiWall,
+    [
+      "    +--+",
+      "--->|  |",
+      "    +--+",
+    ].join("\n")
+  );
+
+  // Smart box-wall stop: vertical arrows stop one cell before ─ walls.
+  const lowerBoxUni = ascii.drawBox("", 3, 0, 5, 4, "unicode");
+  const hitTopWall = ascii.drawArrow(lowerBoxUni, 0, 2, 3, 2, "unicode");
+  assert.equal(
+    hitTopWall,
+    [
+      "  │",
+      "  │",
+      "  ▼",
+      "┌───┐",
+      "│   │",
+      "└───┘",
+    ].join("\n")
+  );
+  const hitBottomWall = ascii.drawArrow(lowerBoxUni, 7, 2, 5, 2, "unicode");
+  assert.equal(
+    hitBottomWall,
+    [
+      "",
+      "",
+      "",
+      "┌───┐",
+      "│   │",
+      "└───┘",
+      "  ▲",
+      "  │",
+    ].join("\n")
+  );
+}
+
+// 15. CoopadAscii 2D Rectangular Area: liftArea, moveArea (clamp, expand, transparent glide, cleanup), clearArea.
+{
+  // Degenerate zero-width rect returns null from liftArea.
+  assert.equal(ascii.liftArea("hello", { top: 0, bottom: 0, left: 2, right: 2 }), null);
+
+  // Lift a drawn box with an interior label and move it down & right beyond existing bounds.
+  const boxWithLabel = ascii.drawBox("\n  Hi", 0, 0, 2, 5, "unicode");
+  assert.equal(boxWithLabel, "┌────┐\n│ Hi │\n└────┘");
+
+  const lifted = ascii.liftArea(boxWithLabel, { top: 0, bottom: 2, left: 0, right: 6 });
+  assert.ok(lifted);
+  assert.equal(lifted.width, 6);
+  assert.equal(lifted.height, 3);
+
+  const expanded = ascii.moveArea(lifted, 3, 5);
+  assert.deepEqual(expanded.rect, { top: 3, bottom: 5, left: 5, right: 11 });
+  assert.equal(expanded.dRow, 3);
+  assert.equal(expanded.dCol, 5);
+  assert.equal(
+    expanded.text,
+    [
+      "",
+      "",
+      "",
+      "     ┌────┐",
+      "     │ Hi │",
+      "     └────┘",
+    ].join("\n")
+  );
+
+  // Clamping at top >= 0, left >= 0 when dRow / dCol are large negative values.
+  const liftedOffset = ascii.liftArea(expanded.text, expanded.rect);
+  const clamped = ascii.moveArea(liftedOffset, -100, -50);
+  assert.equal(clamped.dRow, -3);
+  assert.equal(clamped.dCol, -5);
+  assert.deepEqual(clamped.rect, { top: 0, bottom: 2, left: 0, right: 6 });
+  assert.equal(clamped.text, "┌────┐\n│ Hi │\n└────┘\n\n\n");
+
+  // Transparent-space gliding: moving a lifted box over a horizontal line preserves the line through interior spaces,
+  // and moving further down leaves the crossed line 100% intact.
+  const scene = [
+    "┌────┐",
+    "│    │",
+    "└────┘",
+    "",
+    "──────────",
+  ].join("\n");
+  const liftedGlide = ascii.liftArea(scene, { top: 0, bottom: 2, left: 0, right: 6 });
+
+  const overLine = ascii.moveArea(liftedGlide, 3, 2);
+  assert.equal(
+    overLine.text,
+    [
+      "",
+      "",
+      "",
+      "  ┌────┐",
+      "──│────│──",
+      "  └────┘",
+    ].join("\n")
+  );
+
+  const pastLine = ascii.moveArea(liftedGlide, 6, 2);
+  assert.equal(
+    pastLine.text,
+    [
+      "",
+      "",
+      "",
+      "",
+      "──────────",
+      "",
+      "  ┌────┐",
+      "  │    │",
+      "  └────┘",
+    ].join("\n")
+  );
+
+  // clearArea preserves right-side alignment when text exists to the right, and trims trailing spaces otherwise.
+  assert.equal(
+    ascii.clearArea("┌──┐   KeepAligned", { top: 0, bottom: 0, left: 0, right: 4 }),
+    "       KeepAligned"
+  );
+  assert.equal(
+    ascii.clearArea("┌──┐\n│  │   Keep\n└──┘", { top: 0, bottom: 2, left: 0, right: 4 }),
+    "\n       Keep\n"
+  );
+  assert.equal(
+    ascii.clearArea("┌──┐\n│  │\n└──┘", { top: 0, bottom: 2, left: 0, right: 4 }),
+    "\n\n"
+  );
+}
+
+// 16. Controller, dual-pill UI, read-only safety, legacy SVG stroke compatibility, and unified SVG + ASCII undo.
+{
+  // Legacy saved SVG line and arrow strokes still sanitize, compute paths, move, and undo via applyUndoEntry.
+  const legacyDr = helpers.sanitizeDrawing({
+    strokes: [
+      { id: "leg_line", kind: "line", color: "red", pts: [[10, 20], [45, 55], [90, 100]] },
+      { id: "leg_arrow", kind: "arrow", color: "blue", pts: [[15, 25], [85, 95]] },
+    ],
+  });
+  assert.equal(legacyDr.strokes.length, 2);
+  assert.equal(legacyDr.strokes[0].kind, "line");
+  assert.deepEqual(legacyDr.strokes[0].pts, [[10, 20], [90, 100]]);
+  assert.equal(legacyDr.strokes[1].kind, "arrow");
+  assert.equal(helpers.strokePathD(legacyDr.strokes[0]), "M10 20L90 100");
+  assert.equal(helpers.strokePathD(legacyDr.strokes[1]), "M15 25L85 95");
+
+  // Move and undo both legacy stroke kinds cleanly.
+  legacyDr.strokes[0].pts = [[30, 40], [110, 120]];
+  legacyDr.strokes[1].pts = [[35, 45], [105, 115]];
+  assert.equal(
+    helpers.applyUndoEntry(legacyDr, { kind: "move", id: "leg_line", origPts: [[10, 20], [90, 100]] }),
+    true
+  );
+  assert.equal(
+    helpers.applyUndoEntry(legacyDr, { kind: "move", id: "leg_arrow", origPts: [[15, 25], [85, 95]] }),
+    true
+  );
+  assert.deepEqual(legacyDr.strokes[0].pts, [[10, 20], [90, 100]]);
+  assert.deepEqual(legacyDr.strokes[1].pts, [[15, 25], [85, 95]]);
+
+  const removedArrow = helpers.cloneDrawing(legacyDr).strokes[1];
+  legacyDr.strokes = [legacyDr.strokes[0]];
+  assert.equal(helpers.applyUndoEntry(legacyDr, { kind: "delete", strokes: [removedArrow] }), true);
+  assert.deepEqual(legacyDr.strokes.map((s) => s.id), ["leg_line", "leg_arrow"]);
+
+  // Minimal DOM harness supporting pointer events, querySelector, and element removal.
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...cls) => cls.forEach((c) => set.add(c)),
+      remove: (...cls) => cls.forEach((c) => set.delete(c)),
+      toggle: (c, force) => {
+        const on = force === undefined ? !set.has(c) : Boolean(force);
+        if (on) set.add(c);
+        else set.delete(c);
+        return on;
+      },
+      contains: (c) => set.has(c),
+    };
+  };
+  const makeEl = (tag = "div") => {
+    const listeners = new Map();
+    let textVal = "";
+    const el = {
+      tagName: tag.toUpperCase(),
+      style: {},
+      dataset: {},
+      attributes: new Map(),
+      children: [],
+      parentNode: null,
+      firstChild: null,
+      clientWidth: 800,
+      clientHeight: 600,
+      scrollLeft: 0,
+      scrollTop: 0,
+      classList: makeClassList(),
+      get textContent() {
+        return textVal;
+      },
+      set textContent(v) {
+        textVal = String(v == null ? "" : v);
+        if (v === "") {
+          for (const ch of this.children) ch.parentNode = null;
+          this.children.length = 0;
+          this.firstChild = null;
+        }
+      },
+      appendChild(ch) {
+        ch.parentNode = this;
+        this.children.push(ch);
+        this.firstChild = this.children[0] || null;
+        return ch;
+      },
+      removeChild(ch) {
+        const idx = this.children.indexOf(ch);
+        if (idx >= 0) {
+          this.children.splice(idx, 1);
+          ch.parentNode = null;
+        }
+        this.firstChild = this.children[0] || null;
+        return ch;
+      },
+      remove() {
+        if (this.parentNode) this.parentNode.removeChild(this);
+      },
+      setAttribute(k, v) { this.attributes.set(k, String(v)); },
+      getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; },
+      querySelector(sel) {
+        const [tagPart, clsPart] = sel.split(".");
+        for (const ch of this.children) {
+          const tagOk = !tagPart || ch.tagName.toLowerCase() === tagPart.toLowerCase();
+          const clsAttr = ch.attributes.get("class") || "";
+          const clsOk = !clsPart || clsAttr.split(/\s+/).includes(clsPart) || ch.classList.contains(clsPart);
+          if (tagOk && clsOk) return ch;
+        }
+        return null;
+      },
+      getBoundingClientRect() {
+        return { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 };
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, ev) {
+        for (const fn of listeners.get(type) || []) fn(ev);
+      },
+      contains() { return false; },
+      blur() {},
+      focus() {},
+    };
+    return el;
+  };
+  const makeDomWin = (initialEntries) => {
+    const storage = new Map(initialEntries);
+    const winListeners = new Map();
+    const domWin = {
+      CoopadAscii: ascii,
+      localStorage: {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, String(v)),
+      },
+      document: {
+        createElement: (tag) => makeEl(tag),
+        createElementNS: (_ns, tag) => makeEl(tag),
+        elementFromPoint: () => null,
+      },
+      addEventListener(type, fn) {
+        if (!winListeners.has(type)) winListeners.set(type, []);
+        winListeners.get(type).push(fn);
+      },
+      dispatch(type, ev) {
+        for (const fn of winListeners.get(type) || []) fn(ev);
+      },
+    };
+    new Function("window", "localStorage", "document", diagramsJs)(domWin, domWin.localStorage, domWin.document);
+    return { domWin, storage };
+  };
+
+  // Part A: Dual-pill toolbar layout, mutual exclusivity, and legacy SVG rendering.
+  {
+    const { domWin } = makeDomWin([]);
+    let ensureNoWrapCalls = 0;
+    const drawSvg = makeEl("svg");
+    const drawWorld = makeEl("g");
+    const drawBar = makeEl("div");
+    const drawToolsEl = makeEl("span");
+    const drawBtn = makeEl("button");
+    const asciiBar = makeEl("div");
+    const asciiToolsEl = makeEl("span");
+    const asciiBtn = makeEl("button");
+
+    const ctrl = domWin.CoopadDiagrams.createDiagramController({
+      stage: makeEl("div"),
+      docSurface: makeEl("div"),
+      editor: makeEl("textarea"),
+      drawSvg,
+      drawWorld,
+      drawBar,
+      drawToolsEl,
+      drawBtn,
+      asciiBar,
+      asciiToolsEl,
+      asciiBtn,
+      randomId: (p) => p + "_dual",
+      isLocked: () => false,
+      getDrawing: () => legacyDr,
+      onMutated: () => {},
+      onLayoutChange: () => {},
+      onUndoAscii: () => true,
+      onEnsureNoWrap: () => { ensureNoWrapCalls++; },
+    });
+
+    // Legacy line & arrow strokes still render in drawWorld (arrow includes polyline.head).
+    ctrl.render();
+    assert.equal(drawWorld.children.length, 2);
+    assert.ok(drawWorld.children[1].querySelector("polyline.head"));
+
+    // #draw-tools has Pen (with 4-color popover), Undo, Eraser, and '·' divider (NO select button).
+    assert.equal(drawToolsEl.children.length, 4);
+    assert.equal(drawToolsEl.children[0].className, "diag-tool-wrap");
+    const penBtn = drawToolsEl.children[0].children[0];
+    const colorPopover = drawToolsEl.children[0].children[1];
+    assert.equal(penBtn.tagName, "BUTTON");
+    assert.equal(colorPopover.className, "color-popover");
+    assert.equal(colorPopover.children.length, 4);
+    assert.equal(drawToolsEl.children[1].tagName, "BUTTON"); // Undo
+    assert.equal(drawToolsEl.children[2].tagName, "BUTTON"); // Eraser
+    assert.equal(drawToolsEl.children[3].className, "sep");
+    assert.equal(drawToolsEl.children[3].textContent, "·");
+    for (const ch of drawToolsEl.children) {
+      const lbl = (ch.getAttribute("aria-label") || "").toLowerCase();
+      assert.equal(lbl.includes("select"), false);
+    }
+
+    // #ascii-tools has Box, combined Line/Arrow connector (2-option Arrow/Line popover, NO ASCII style switch), Area Move, Undo, and '·'.
+    assert.equal(asciiToolsEl.children.length, 5);
+    assert.equal(asciiToolsEl.children[0].tagName, "BUTTON"); // Box
+    assert.equal(asciiToolsEl.children[1].className, "diag-tool-wrap"); // Connector wrap
+    const connectorPopover = asciiToolsEl.children[1].children[1];
+    assert.equal(connectorPopover.className, "ascii-popover");
+    assert.deepEqual(
+      connectorPopover.children.map((b) => b.dataset.connector),
+      ["arrow", "line"]
+    );
+    assert.equal(asciiToolsEl.children[2].tagName, "BUTTON"); // Area Move
+    assert.equal(asciiToolsEl.children[3].tagName, "BUTTON"); // Undo
+    assert.equal(asciiToolsEl.children[4].className, "sep");
+    assert.equal(asciiToolsEl.children[4].textContent, "·");
+
+    // Mutual exclusivity: toggleAsciiMode opens #ascii-bar and activates placing + tool-ascii + onEnsureNoWrap.
+    ctrl.toggleAsciiMode();
+    assert.equal(asciiBar.classList.contains("open"), true);
+    assert.equal(drawBar.classList.contains("open"), false);
+    assert.equal(drawSvg.classList.contains("placing"), true);
+    assert.equal(drawSvg.classList.contains("tool-ascii"), true);
+    assert.ok(ensureNoWrapCalls >= 1);
+
+    // toggleDrawMode collapses #ascii-bar and opens #draw-bar.
+    ctrl.toggleDrawMode();
+    assert.equal(drawBar.classList.contains("open"), true);
+    assert.equal(asciiBar.classList.contains("open"), false);
+    assert.equal(drawSvg.classList.contains("draw-open"), true);
+    assert.equal(drawSvg.classList.contains("tool-ascii"), false);
+  }
+
+  // Part B: Read-only safety & wrap disable hook with saved ASCII pill ("coopad-ascii-open" + "ascii-box").
+  {
+    const { domWin, storage } = makeDomWin([
+      ["coopad-ascii-open", "on"],
+      ["coopad-draw-tool", "ascii-box"],
+    ]);
+    let blocked = false;
+    let ensureNoWrapCalls = 0;
+    const drawSvg = makeEl("svg");
+    const drawWorld = makeEl("g");
+    const drawBar = makeEl("div");
+    const asciiBar = makeEl("div");
+    const ctrl = domWin.CoopadDiagrams.createDiagramController({
+      stage: makeEl("div"),
+      docSurface: makeEl("div"),
+      editor: makeEl("textarea"),
+      drawSvg,
+      drawWorld,
+      drawBar,
+      drawToolsEl: makeEl("span"),
+      drawBtn: makeEl("button"),
+      asciiBar,
+      asciiToolsEl: makeEl("span"),
+      asciiBtn: makeEl("button"),
+      randomId: (p) => p + "_legacy",
+      isLocked: () => blocked,
+      getDrawing: () => legacyDr,
+      onMutated: () => {},
+      onLayoutChange: () => {},
+      onUndoAscii: () => true,
+      onEnsureNoWrap: () => { ensureNoWrapCalls++; },
+    });
+
+    // Editable pad: ascii-box opens #ascii-bar, activates placing + tool-ascii, and calls onEnsureNoWrap.
+    assert.equal(asciiBar.classList.contains("open"), true);
+    assert.equal(drawBar.classList.contains("open"), false);
+    assert.equal(drawSvg.classList.contains("placing"), true);
+    assert.equal(drawSvg.classList.contains("tool-ascii"), true);
+    assert.ok(ensureNoWrapCalls >= 1);
+
+    // Read-only pad: clears open + placing + tool-ascii WITHOUT wiping saved coopad-ascii-open / coopad-draw-tool.
+    blocked = true;
+    ctrl.resetSession();
+    assert.equal(asciiBar.classList.contains("open"), false);
+    assert.equal(drawSvg.classList.contains("placing"), false);
+    assert.equal(drawSvg.classList.contains("tool-ascii"), false);
+    assert.equal(storage.get("coopad-ascii-open"), "on");
+    assert.equal(storage.get("coopad-draw-tool"), "ascii-box");
+
+    // Returning to an editable pad restores open + placing + tool-ascii automatically.
+    blocked = false;
+    ctrl.resetSession();
+    assert.equal(asciiBar.classList.contains("open"), true);
+    assert.equal(drawSvg.classList.contains("placing"), true);
+    assert.equal(drawSvg.classList.contains("tool-ascii"), true);
+  }
+
+  // Part C: Chronological unified SVG + ASCII undo stack.
+  {
+    const { domWin } = makeDomWin([
+      ["coopad-draw-open", "on"],
+      ["coopad-draw-tool", "pen"],
+    ]);
+    const dr = { strokes: [] };
+    const asciiUndos = [];
+    let idSeq = 0;
+    const drawSvg = makeEl("svg");
+    const ctrl = domWin.CoopadDiagrams.createDiagramController({
+      stage: makeEl("div"),
+      docSurface: makeEl("div"),
+      editor: makeEl("textarea"),
+      drawSvg,
+      drawWorld: makeEl("g"),
+      drawBar: makeEl("div"),
+      drawToolsEl: makeEl("span"),
+      drawBtn: makeEl("button"),
+      asciiBar: makeEl("div"),
+      asciiToolsEl: makeEl("span"),
+      asciiBtn: makeEl("button"),
+      randomId: (p) => p + "_" + (++idSeq),
+      isLocked: () => false,
+      getDrawing: () => dr,
+      onMutated: () => {},
+      onLayoutChange: () => {},
+      onUndoAscii: (entry) => {
+        asciiUndos.push(entry);
+        return true;
+      },
+      onEnsureNoWrap: () => {},
+    });
+
+    // 1) Draw a freehand SVG pen stroke (pushes { kind: "add", id } onto undoStack).
+    drawSvg.dispatch("pointerdown", {
+      button: 0,
+      target: drawSvg,
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+      clientX: 10,
+      clientY: 10,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    domWin.dispatch("pointermove", {
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 70,
+      clientY: 40,
+    });
+    domWin.dispatch("pointerup", {
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 70,
+      clientY: 40,
+    });
+    assert.equal(dr.strokes.length, 1);
+
+    // 2) Push an ASCII diagram edit onto the same unified undo stack.
+    ctrl.pushAsciiUndo("before", "after");
+
+    // 3) First undoLastAction() undoes the ASCII edit via onUndoAscii without removing the SVG stroke.
+    assert.equal(ctrl.undoLastAction(), true);
+    assert.deepEqual(asciiUndos, [{ kind: "ascii", before: "before", after: "after" }]);
+    assert.equal(dr.strokes.length, 1);
+
+    // 4) Second undoLastAction() undoes the earlier SVG pen stroke.
+    assert.equal(ctrl.undoLastAction(), true);
+    assert.equal(dr.strokes.length, 0);
+    assert.equal(asciiUndos.length, 1);
+
+    // 5) Stack is now empty.
+    assert.equal(ctrl.undoLastAction(), false);
+  }
 }
 
 console.log("All frontend tests passed!");

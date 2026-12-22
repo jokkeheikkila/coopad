@@ -35,6 +35,10 @@
 </div>
 
 <div id="dock">
+  <div id="ascii-bar" role="toolbar" aria-label="Text diagram tools">
+    <span id="ascii-tools"></span>
+    <button type="button" class="bar-btn" id="ascii-btn" title="Toggle text diagram tools (Alt+A)" aria-label="Toggle text diagram tools" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="8" height="7" rx="1"/><rect x="13" y="13" width="8" height="7" rx="1"/><path d="M11 7.5h6v5.5"/></svg></button>
+  </div>
   <div id="draw-bar" role="toolbar" aria-label="Drawing tools">
     <span id="draw-tools"></span>
     <button type="button" class="bar-btn" id="draw-btn" title="Toggle drawing tools (Alt+D)" aria-label="Toggle drawing tools" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg></button>
@@ -126,9 +130,10 @@
         <tr><td><kbd>Alt</kbd>+<kbd>P</kbd></td><td>Save pad as .png</td></tr>
         <tr><td><kbd>Alt</kbd>+<kbd>S</kbd></td><td>Copy pad share link</td></tr>
         <tr><td><kbd>Alt</kbd>+<kbd>N</kbd></td><td>Open a new blank pad</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>A</kbd></td><td>Toggle text diagram tools</td></tr>
         <tr><td><kbd>Alt</kbd>+<kbd>D</kbd></td><td>Toggle drawing tools</td></tr>
         <tr><td><kbd>Shift</kbd>+Drag</td><td>Move drawn line</td></tr>
-        <tr><td><kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>Arrows</kbd></td><td>Column selection (or <kbd>Alt</kbd>+Drag)</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>Arrows</kbd></td><td>Column / 2D area selection (or <kbd>Alt</kbd>+Drag)</td></tr>
         <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td><td>Move current or selected line(s)</td></tr>
         <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></td><td>Duplicate line or selection</td></tr>
       </table>
@@ -139,6 +144,7 @@
   </div>
 </dialog>
 
+<script defer src="/ascii.js"></script>
 <script defer src="/diagrams.js"></script>
 <script defer src="/app.js"></script>
 </body>

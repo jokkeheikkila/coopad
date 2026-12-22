@@ -39,6 +39,7 @@ pub const DEFAULT_MAX_CONNS_PER_IP: usize = 20;
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
 const STYLE_CSS: &str = include_str!("../static/style.css");
+const ASCII_JS: &str = include_str!("../static/ascii.js");
 const DIAGRAMS_JS: &str = include_str!("../static/diagrams.js");
 const APP_JS: &str = include_str!("../static/app.js");
 const PILE_JS: &str = include_str!("../static/pile.js");
@@ -175,6 +176,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/robots.txt", get(serve_robots))
         .route("/style.css", get(serve_style_css))
+        .route("/ascii.js", get(serve_ascii_js))
         .route("/diagrams.js", get(serve_diagrams_js))
         .route("/app.js", get(serve_app_js))
         .route("/pile.js", get(serve_pile_js))
@@ -310,6 +312,15 @@ async fn serve_manifest(headers: HeaderMap) -> Response {
 
 async fn serve_style_css(headers: HeaderMap) -> Response {
     asset_response(&headers, "text/css; charset=utf-8", "no-cache", STYLE_CSS)
+}
+
+async fn serve_ascii_js(headers: HeaderMap) -> Response {
+    asset_response(
+        &headers,
+        "application/javascript; charset=utf-8",
+        "no-cache",
+        ASCII_JS,
+    )
 }
 
 async fn serve_diagrams_js(headers: HeaderMap) -> Response {

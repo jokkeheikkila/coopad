@@ -10,6 +10,7 @@
     mergeDrawingThreeWay,
     createDiagramController,
   } = window.CoopadDiagrams;
+  const CoopadAscii = window.CoopadAscii || null;
 
   const MSG_STATE = 0x01;
   const MSG_PEERS = 0x02;
@@ -38,6 +39,9 @@
   const drawWorld = document.getElementById("draw-world");
   const drawBar = document.getElementById("draw-bar");
   const drawToolsEl = document.getElementById("draw-tools");
+  const asciiBar = document.getElementById("ascii-bar");
+  const asciiToolsEl = document.getElementById("ascii-tools");
+  const asciiBtn = document.getElementById("ascii-btn");
   const aboutDatesEl = document.getElementById("about-dates");
   const statusWrap = document.getElementById("status-wrap");
   const statusEl = document.getElementById("status");
@@ -177,6 +181,9 @@
   }
   wrapBtn.addEventListener("click", () => {
     const next = !editor.classList.contains("wrap");
+    if (next && diagramCtrl.isAsciiToolActive()) {
+      diagramCtrl.pauseDrawingForText();
+    }
     try { localStorage.setItem(WRAP_KEY, next ? "on" : "off"); } catch (_) {}
     applyWrap(next);
     wrapBtn.blur();
@@ -801,13 +808,20 @@
     return remote;
   }
 
+  let asciiPreviewState = null;
+  let suppressFocusPause = false;
+
+  function committedEditorText() {
+    return asciiPreviewState ? asciiPreviewState.baseText : editor.value;
+  }
+
   function refreshDrawingJson() {
     drawingJson = JSON.stringify(drawing);
   }
 
   function hasUnsyncedChanges() {
     return (
-      editor.value !== lastSyncedText ||
+      committedEditorText() !== lastSyncedText ||
       drawingJson !== lastSyncedDrawingJson ||
       currentLockSalt() !== lastSyncedLockSalt
     );
@@ -857,7 +871,7 @@
       return;
     }
     if (inFlight) return;
-    const snapshot = editor.value;
+    const snapshot = committedEditorText();
     const lockSaltSnap = currentLockSalt();
     const lockSnap = lockState;
     if (
@@ -957,6 +971,96 @@
     peersWrap.setAttribute("aria-label", label);
   }
 
+  function cloneHighlightList(list) {
+    return list.map((h) => ({
+      start: h.start,
+      end: h.end,
+      remainingMs: h.remainingMs,
+      fading: h.fading,
+    }));
+  }
+
+  function onAsciiPreview(baseText, previewText) {
+    if (!asciiPreviewState) {
+      asciiPreviewState = {
+        baseText,
+        baseHighlights: cloneHighlightList(remoteHighlights),
+      };
+    }
+    const prevLeft = stage.scrollLeft;
+    const prevTop = stage.scrollTop;
+    editor.value = previewText;
+    if (asciiPreviewState.baseHighlights.length) {
+      remoteHighlights = shiftHighlights(
+        cloneHighlightList(asciiPreviewState.baseHighlights),
+        asciiPreviewState.baseText,
+        previewText
+      );
+    } else {
+      remoteHighlights = [];
+    }
+    renderHighlights();
+    syncDocSize();
+    if (stage.scrollLeft !== prevLeft) stage.scrollLeft = prevLeft;
+    if (stage.scrollTop !== prevTop) stage.scrollTop = prevTop;
+  }
+
+  function onAsciiCancel() {
+    if (!asciiPreviewState) return;
+    const prevLeft = stage.scrollLeft;
+    const prevTop = stage.scrollTop;
+    editor.value = asciiPreviewState.baseText;
+    remoteHighlights = asciiPreviewState.baseHighlights;
+    asciiPreviewState = null;
+    renderHighlights();
+    syncDocSize();
+    if (stage.scrollLeft !== prevLeft) stage.scrollLeft = prevLeft;
+    if (stage.scrollTop !== prevTop) stage.scrollTop = prevTop;
+  }
+
+  function onAsciiCommit(baseText, finalText) {
+    const prevLeft = stage.scrollLeft;
+    const prevTop = stage.scrollTop;
+    const wasFocused = document.activeElement === editor;
+    if (asciiPreviewState) {
+      remoteHighlights = asciiPreviewState.baseHighlights;
+      asciiPreviewState = null;
+    }
+    if (editor.value !== baseText) {
+      editor.value = baseText;
+    }
+    if (finalText === baseText) {
+      renderHighlights();
+      syncDocSize();
+      if (stage.scrollLeft !== prevLeft) stage.scrollLeft = prevLeft;
+      if (stage.scrollTop !== prevTop) stage.scrollTop = prevTop;
+      return false;
+    }
+    const [prefix, suffix] = diffBounds(baseText, finalText);
+    const ins = finalText.slice(prefix, finalText.length - suffix);
+    const caret = prefix + ins.length;
+    suppressFocusPause = true;
+    try {
+      replaceRange(prefix, baseText.length - suffix, ins, caret, caret);
+      if (!wasFocused) editor.blur();
+    } finally {
+      suppressFocusPause = false;
+    }
+    if (stage.scrollLeft !== prevLeft) stage.scrollLeft = prevLeft;
+    if (stage.scrollTop !== prevTop) stage.scrollTop = prevTop;
+    return true;
+  }
+
+  function onUndoAscii(entry) {
+    if (!entry || typeof entry.before !== "string" || typeof entry.after !== "string") return false;
+    if (asciiPreviewState) onAsciiCancel();
+    const curr = editor.value;
+    const target = curr === entry.after ? entry.before : mergeThreeWay(entry.after, entry.before, curr);
+    if (target === curr) return false;
+    clearColSel();
+    return onAsciiCommit(curr, target);
+  }
+
   const diagramCtrl = createDiagramController({
     stage,
     docSurface,
@@ -966,6 +1070,9 @@
     drawBar,
     drawToolsEl,
     drawBtn,
+    asciiBar,
+    asciiToolsEl,
+    asciiBtn,
     randomId: (prefix) => prefix + "_" + randomB64Url(6),
     isLocked: () => isEditorBlocked(),
     getDrawing: () => drawing,
@@ -978,6 +1085,30 @@
     },
     getScale: () => docScale,
     isPinching: () => Boolean(pinchState),
+    getText: () => committedEditorText(),
+    onAsciiPreview,
+    onAsciiCommit,
+    onAsciiCancel,
+    onUndoAscii,
+    onEnsureNoWrap: () => {
+      if (!padId || isEditorBlocked()) return;
+      if (editor.classList.contains("wrap")) {
+        try { localStorage.setItem(WRAP_KEY, "off"); } catch (_) {}
+        applyWrap(false);
+        showToast("Word wrap off for text diagrams", asciiBar || drawBar);
+      }
+    },
+    getCellFromPoint: (clientX, clientY) => clientPointToCell(clientX, clientY),
+    getInitialAreaRect: () => {
+      if (!colSel) return null;
+      const r = normalizedColSel(colSel);
+      if (r.right <= r.left) return null;
+      colSel = null;
+      colDragging = false;
+      colAreaDrag = null;
+      return r;
+    },
+    setAreaOverlay: (rectOrNull, state) => setAreaOverlay(rectOrNull, state),
   });
 
   function touchDist(t0, t1) {
@@ -1140,6 +1271,16 @@
     serverVersion = version;
     const wasInit = !initialized;
     initialized = true;
+
+    if (asciiPreviewState) {
+      diagramCtrl.cancelActiveAction();
+      if (asciiPreviewState) onAsciiCancel();
+    }
+    if (colAreaDrag) {
+      if (colAreaDrag.lifted) onAsciiCancel();
+      colAreaDrag = null;
+      renderColSel();
+    }
 
     const local = editor.value;
     let needResave = false;
@@ -1489,35 +1630,108 @@
     return out.join("\n");
   }
 
+  let areaOverlayState = null;
+  let colAreaDrag = null;
+
   function renderColSel() {
-    if (!colSel) {
+    let rect = null;
+    let isAreaMove = false;
+    let isAreaLifting = false;
+    if (areaOverlayState && areaOverlayState.active && areaOverlayState.rect) {
+      rect = areaOverlayState.rect;
+      isAreaMove = true;
+      isAreaLifting = Boolean(areaOverlayState.lifting);
+    } else if (colSel) {
+      rect = colAreaDrag && colAreaDrag.movedRect ? colAreaDrag.movedRect : normalizedColSel(colSel);
+      if (colAreaDrag && colAreaDrag.lifted) {
+        isAreaMove = true;
+        isAreaLifting = true;
+      }
+    }
+    if (!rect) {
+      colBox.classList.remove("caret", "area-move", "area-lifting");
       colOverlay.classList.remove("show");
       return;
     }
-    const { top, bottom, left, right } = normalizedColSel(colSel);
+    const { top, bottom, left, right } = rect;
     const m = getEditorMetrics();
     colBox.style.left = (m.padL + left * m.charW) + "px";
     colBox.style.top = (m.padT + top * m.lineH) + "px";
     colBox.style.height = ((bottom - top + 1) * m.lineH) + "px";
     colBox.style.width = Math.max(2, (right - left) * m.charW) + "px";
-    colBox.classList.toggle("caret", left === right);
+    colBox.classList.toggle("caret", !isAreaMove && left === right);
+    colBox.classList.toggle("area-move", isAreaMove);
+    colBox.classList.toggle("area-lifting", isAreaLifting);
     colOverlay.classList.add("show");
   }
 
-  function clearColSel() {
-    if (!colSel) return;
-    colSel = null;
-    colDragging = false;
-    colOverlay.classList.remove("show");
+  function setAreaOverlay(rectOrNull, state) {
+    if (rectOrNull && state && state.active) {
+      areaOverlayState = {
+        rect: rectOrNull,
+        active: true,
+        lifting: Boolean(state.lifting),
+      };
+    } else {
+      areaOverlayState = null;
+    }
+    renderColSel();
   }
 
-  function clientPointToLineCol(clientX, clientY) {
+  function clearColSel() {
+    if (!colSel && !colAreaDrag) return;
+    colSel = null;
+    colDragging = false;
+    colAreaDrag = null;
+    renderColSel();
+  }
+
+  function clientPointToLineCol(clientX, clientY, allowBeyondBottom = false) {
     const m = getEditorMetrics();
     const rect = editor.getBoundingClientRect();
-    const lines = editor.value.split("\n");
     const rawLine = Math.floor(((clientY - rect.top) / docScale - m.padT) / m.lineH);
     const rawCol = Math.round(((clientX - rect.left) / docScale - m.padL) / m.charW);
+    if (allowBeyondBottom) {
+      return { line: Math.max(0, Math.min(2000, rawLine)), col: Math.max(0, Math.min(2000, rawCol)) };
+    }
+    const lines = editor.value.split("\n");
     return { line: Math.max(0, Math.min(rawLine, lines.length - 1)), col: Math.max(0, rawCol) };
+  }
+
+  function clientPointToCell(clientX, clientY) {
+    const m = getEditorMetrics();
+    const rect = editor.getBoundingClientRect();
+    const rawRow = Math.floor(((clientY - rect.top) / docScale - m.padT) / m.lineH);
+    const rawCol = Math.floor(((clientX - rect.left) / docScale - m.padL) / m.charW);
+    const row = Math.max(0, Math.min(2000, rawRow));
+    const col = Math.max(0, Math.min(2000, rawCol));
+    return {
+      row,
+      col,
+      docX: m.padL + (Math.max(0, col) + 2) * m.charW,
+      docY: m.padT + (Math.max(0, row) + 2) * m.lineH,
+    };
+  }
+
+  function maybeAutoScrollStage(docX, docY, clientX, clientY) {
+    const needW = Math.ceil(docX + 64);
+    const needH = Math.ceil(docY + 96);
+    let expanded = false;
+    if (needW > docSurface.clientWidth) {
+      docSurface.style.width = needW + "px";
+      expanded = true;
+    }
+    if (needH > docSurface.clientHeight) {
+      docSurface.style.height = needH + "px";
+      expanded = true;
+    }
+    if (expanded) syncDocSize();
+    const sRect = stage.getBoundingClientRect();
+    const edge = 28;
+    if (clientX > sRect.right - edge) stage.scrollLeft += Math.min(24, clientX - (sRect.right - edge));
+    else if (clientX < sRect.left + edge && stage.scrollLeft > 0) stage.scrollLeft -= Math.min(24, (sRect.left + edge) - clientX);
+    if (clientY > sRect.bottom - edge) stage.scrollTop += Math.min(24, clientY - (sRect.bottom - edge));
+    else if (clientY < sRect.top + edge && stage.scrollTop > 0) stage.scrollTop -= Math.min(24, (sRect.top + edge) - clientY);
   }
 
   window.addEventListener("resize", () => {
@@ -1533,7 +1747,9 @@
     }).observe(stage);
   }
   editor.addEventListener("focus", () => {
-    diagramCtrl.pauseDrawingForText();
+    if (!suppressFocusPause) {
+      diagramCtrl.pauseDrawingForText();
+    }
   });
 
   editor.addEventListener("mousedown", (e) => {
@@ -1544,21 +1760,102 @@
       const pt = clientPointToLineCol(e.clientX, e.clientY);
       colSel = { anchorLine: pt.line, anchorCol: pt.col, focusLine: pt.line, focusCol: pt.col };
       colDragging = true;
+      colAreaDrag = null;
       const pos = lineColToPos(editor.value, pt.line, pt.col);
       editor.setSelectionRange(pos, pos);
       renderColSel();
+    } else if (e.button === 0 && !e.altKey && colSel && CoopadAscii && !diagramCtrl.isAsciiToolActive()) {
+      const norm = normalizedColSel(colSel);
+      const cell = clientPointToCell(e.clientX, e.clientY);
+      if (
+        norm.right > norm.left &&
+        cell.row >= norm.top &&
+        cell.row <= norm.bottom &&
+        cell.col >= norm.left &&
+        cell.col < norm.right
+      ) {
+        e.preventDefault();
+        const clickPt = clientPointToLineCol(e.clientX, e.clientY);
+        colAreaDrag = {
+          startRow: cell.row,
+          startCol: cell.col,
+          lastRow: cell.row,
+          lastCol: cell.col,
+          clickLine: clickPt.line,
+          clickCol: clickPt.col,
+          origRect: norm,
+          movedRect: norm,
+          baseText: editor.value,
+          previewText: editor.value,
+          lifted: null,
+        };
+      } else {
+        clearColSel();
+      }
     } else {
       clearColSel();
     }
   });
   window.addEventListener("mousemove", (e) => {
+    if (colAreaDrag) {
+      const cell = clientPointToCell(e.clientX, e.clientY);
+      maybeAutoScrollStage(cell.docX, cell.docY, e.clientX, e.clientY);
+      if (cell.row === colAreaDrag.lastRow && cell.col === colAreaDrag.lastCol) return;
+      colAreaDrag.lastRow = cell.row;
+      colAreaDrag.lastCol = cell.col;
+      if (!colAreaDrag.lifted) {
+        colAreaDrag.lifted = CoopadAscii.liftArea(colAreaDrag.baseText, colAreaDrag.origRect);
+        if (!colAreaDrag.lifted) {
+          colAreaDrag = null;
+          clearColSel();
+          return;
+        }
+      }
+      const moved = CoopadAscii.moveArea(
+        colAreaDrag.lifted,
+        cell.row - colAreaDrag.startRow,
+        cell.col - colAreaDrag.startCol
+      );
+      if (!moved) return;
+      colAreaDrag.movedRect = moved.rect;
+      colAreaDrag.previewText = moved.text;
+      onAsciiPreview(colAreaDrag.baseText, moved.text);
+      renderColSel();
+      return;
+    }
     if (!colDragging || !colSel) return;
     const pt = clientPointToLineCol(e.clientX, e.clientY);
     colSel.focusLine = pt.line;
     colSel.focusCol = pt.col;
     renderColSel();
   });
-  window.addEventListener("mouseup", () => { colDragging = false; });
+  window.addEventListener("mouseup", () => {
+    colDragging = false;
+    if (!colAreaDrag) return;
+    const drag = colAreaDrag;
+    colAreaDrag = null;
+    if (!drag.lifted) {
+      clearColSel();
+      editor.focus();
+      const pos = lineColToPos(editor.value, drag.clickLine, drag.clickCol);
+      editor.setSelectionRange(pos, pos);
+      return;
+    }
+    const nextRect = drag.movedRect;
+    const committed = onAsciiCommit(drag.baseText, drag.previewText);
+    if (committed) {
+      diagramCtrl.pushAsciiUndo(drag.baseText, drag.previewText);
+    }
+    colSel = {
+      anchorLine: nextRect.top,
+      anchorCol: nextRect.left,
+      focusLine: nextRect.bottom,
+      focusCol: nextRect.right,
+    };
+    const pos = lineColToPos(editor.value, nextRect.bottom, nextRect.right);
+    editor.setSelectionRange(pos, pos);
+    renderColSel();
+  });
 
   editor.addEventListener("paste", (e) => {
     if (!colSel || isEditorBlocked()) return;
@@ -1584,7 +1881,14 @@
   });
 
   editor.addEventListener("keydown", (e) => {
-    if (isEditorBlocked()) return;
+    if (isEditorBlocked() || diagramCtrl.isAsciiToolActive()) return;
+    if (colAreaDrag && e.key === "Escape") {
+      e.preventDefault();
+      if (colAreaDrag.lifted) onAsciiCancel();
+      colAreaDrag = null;
+      clearColSel();
+      return;
+    }
     const mod = e.ctrlKey || e.metaKey;
     const val = editor.value;
     const start = editor.selectionStart;
@@ -2041,6 +2345,11 @@
         if (!isEditorBlocked()) diagramCtrl.toggleDrawMode();
         return;
       }
+      if (k === "a" || e.code === "KeyA") {
+        e.preventDefault();
+        if (!isEditorBlocked()) diagramCtrl.toggleAsciiMode();
+        return;
+      }
       if (k === "p" || e.code === "KeyP") {
         e.preventDefault();
         if (!isViewBlocked()) {
@@ -2056,7 +2365,14 @@
       setCopyMenuOpen(false);
       return;
     }
-    if (document.activeElement !== editor && !dialogOpen) {
+    if (e.key === "Escape" && colAreaDrag && !dialogOpen) {
+      e.preventDefault();
+      if (colAreaDrag.lifted) onAsciiCancel();
+      colAreaDrag = null;
+      clearColSel();
+      return;
+    }
+    if ((document.activeElement !== editor || diagramCtrl.isAsciiToolActive()) && !dialogOpen) {
       diagramCtrl.handleKeydown(e);
     }
   });
@@ -2336,6 +2652,10 @@
     lastLockedEnv = null;
     lastSyncedLockSalt = "";
     if (lockDialog.open) lockDialog.close();
+    if (asciiPreviewState) {
+      asciiPreviewState = null;
+    }
+    areaOverlayState = null;
     setSaveMenuOpen(false);
     clearColSel();
     connected = false;
