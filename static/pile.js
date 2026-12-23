@@ -584,6 +584,8 @@
           '<button type="button" class="bar-pop-btn" id="pile-copy-view-btn" role="menuitem">View</button>' +
         '</div>' +
       '</span>' +
+      '<button type="button" class="bar-btn bar-desktop-only" id="pile-theme-btn" title="Toggle theme" aria-label="Toggle theme"></button>' +
+      '<button type="button" class="bar-btn bar-desktop-only" id="pile-about-btn" title="About & shortcuts" aria-label="About & shortcuts">?</button>' +
       '<span class="bar-tool-wrap" id="pile-menu-wrap">' +
         '<button type="button" class="bar-btn" id="pile-menu-btn" title="Pile menu" aria-label="Pile menu" aria-expanded="false">' +
           '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>' +
@@ -686,6 +688,8 @@
   const copyPileEditBtn = document.getElementById("pile-copy-edit-btn");
   const copyPileViewBtn = document.getElementById("pile-copy-view-btn");
   const newPileBtn = document.getElementById("pile-new-pile-btn");
+  const pileThemeBtn = document.getElementById("pile-theme-btn");
+  const pileAboutBtn = document.getElementById("pile-about-btn");
   const pileMenuWrap = document.getElementById("pile-menu-wrap");
   const pileMenuBtn = document.getElementById("pile-menu-btn");
   const pmNewPileBtn = document.getElementById("pm-new-pile-btn");
@@ -729,9 +733,9 @@
   const LOCK_ICON =
     '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
   const SUN_ICON =
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
   const MOON_ICON =
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
   const EYE_ICON = pileLockEyeBtn.innerHTML;
   const EYE_OFF_ICON =
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
@@ -1448,10 +1452,37 @@
   }
 
   function updatePileMobileTheme() {
-    if (!pmThemeIcon || !pmThemeLabel) return;
     const isDark = document.documentElement.dataset.theme === "dark";
-    pmThemeIcon.innerHTML = isDark ? SUN_ICON : MOON_ICON;
-    pmThemeLabel.textContent = isDark ? "Light theme" : "Dark theme";
+    const label = isDark ? "Light theme" : "Dark theme";
+    const icon = isDark ? SUN_ICON : MOON_ICON;
+    if (pileThemeBtn) {
+      pileThemeBtn.innerHTML = icon;
+      pileThemeBtn.title = "Switch to " + label.toLowerCase();
+      pileThemeBtn.setAttribute("aria-label", pileThemeBtn.title);
+    }
+    if (pmThemeIcon) pmThemeIcon.innerHTML = icon;
+    if (pmThemeLabel) pmThemeLabel.textContent = label;
+  }
+
+  if (typeof MutationObserver === "function") {
+    new MutationObserver(updatePileMobileTheme).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+  }
+  if (pileThemeBtn) {
+    pileThemeBtn.addEventListener("click", () => {
+      const themeBtnEl = document.getElementById("theme-btn");
+      if (themeBtnEl) themeBtnEl.click();
+      pileThemeBtn.blur();
+    });
+  }
+  if (pileAboutBtn) {
+    pileAboutBtn.addEventListener("click", () => {
+      const aboutBtnEl = document.getElementById("about-btn");
+      if (aboutBtnEl) aboutBtnEl.click();
+      pileAboutBtn.blur();
+    });
   }
 
   function setPileMobileMenuOpen(open) {

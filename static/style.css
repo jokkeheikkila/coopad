@@ -1155,6 +1155,11 @@ body.pile-resizing {
   display: none;
 }
 @media (min-width: 768px) {
+  body.pile-mode #theme-btn,
+  body.pile-mode #about-btn,
+  body.pile-no-pad #bar {
+    display: none;
+  }
   body.pile-mode #stage {
     right: var(--pile-drawer-w);
   }
