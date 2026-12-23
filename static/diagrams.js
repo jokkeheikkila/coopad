@@ -826,12 +826,10 @@
       renderedConnectorKind = connectorKind;
 
       for (const td of SVG_TOOL_DEFS) {
-        if (td.id === "eraser") {
-          undoBtn = createUndoButton("Undo last drawing action (Ctrl+Z)", undoLastAction);
-          drawToolsEl.appendChild(undoBtn);
-        }
         appendSvgToolButton(td);
       }
+      undoBtn = createUndoButton("Undo last drawing action (Ctrl+Z)", undoLastAction);
+      drawToolsEl.appendChild(undoBtn);
       drawToolsEl.appendChild(createSepEl());
 
       if (asciiToolsEl) {

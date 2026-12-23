@@ -35,17 +35,17 @@
 </div>
 
 <div id="dock">
-  <div id="mode-dock">
-    <div id="draw-bar" role="toolbar" aria-label="Drawing tools">
+  <div id="mode-dock" role="toolbar" aria-label="Editor modes and tools">
+    <div id="draw-bar" aria-label="Drawing tools">
       <span id="draw-tools"></span>
-      <button type="button" class="bar-btn" id="draw-btn" title="Toggle drawing tools (Alt+D)" aria-label="Toggle drawing tools" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg></button>
     </div>
-    <div id="ascii-bar" role="toolbar" aria-label="Text diagram tools">
+    <div id="ascii-bar" aria-label="Text diagram tools">
       <span id="ascii-tools"></span>
-      <button type="button" class="bar-btn" id="ascii-btn" title="Toggle text diagram tools (Alt+A)" aria-label="Toggle text diagram tools" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="11" height="12" rx="1.5"/><path d="M14 12h7"/><polyline points="18 9 21 12 18 15"/></svg></button>
     </div>
-    <div id="text-bar" role="toolbar" aria-label="Writing mode">
+    <div id="mode-switcher" role="group" aria-label="Mode">
       <button type="button" class="bar-btn active" id="text-btn" title="Writing mode (Esc)" aria-label="Writing mode" aria-pressed="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg></button>
+      <button type="button" class="bar-btn" id="ascii-btn" title="Text diagram mode (Alt+A)" aria-label="Text diagram mode" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="11" height="12" rx="1.5"/><path d="M14 12h7"/><polyline points="18 9 21 12 18 15"/></svg></button>
+      <button type="button" class="bar-btn" id="draw-btn" title="Drawing mode (Alt+D)" aria-label="Drawing mode" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg></button>
     </div>
   </div>
   <div id="bar" aria-live="polite">
@@ -60,24 +60,49 @@
     <span class="peers-wrap" id="peers-wrap" title="1 online" aria-label="1 online"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span id="peers">1</span></span>
     <span class="sep">·</span>
     <button type="button" class="bar-btn active" id="wrap-btn" title="Disable word wrap" aria-label="Disable word wrap" aria-pressed="true" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/></svg></button>
-    <button type="button" class="bar-btn" id="lock-btn" title="Lock pad with passphrase" aria-label="Lock pad with passphrase" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg></button>
-    <span class="bar-tool-wrap" id="save-wrap">
+    <button type="button" class="bar-btn bar-desktop-only" id="new-btn" title="Open a new blank pad (Alt+N)" aria-label="Open a new blank pad"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg></button>
+    <button type="button" class="bar-btn bar-desktop-only" id="lock-btn" title="Lock pad with passphrase" aria-label="Lock pad with passphrase" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg></button>
+    <span class="bar-tool-wrap bar-desktop-only" id="save-wrap">
       <button type="button" class="bar-btn" id="save-btn" title="Save pad (TXT / PNG)" aria-label="Save pad" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg></button>
       <div class="bar-popover" role="menu" aria-label="Save format">
         <button type="button" class="bar-pop-btn" id="save-txt-btn" role="menuitem">TXT</button>
         <button type="button" class="bar-pop-btn" id="save-png-btn" role="menuitem">PNG</button>
       </div>
     </span>
-    <span class="bar-tool-wrap" id="copy-wrap">
+    <span class="bar-tool-wrap bar-desktop-only" id="copy-wrap">
       <button type="button" class="bar-btn" id="copy-btn" title="Copy pad share link (Alt+S)" aria-label="Copy pad share link" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg></button>
       <div class="bar-popover" role="menu" aria-label="Share link access">
         <button type="button" class="bar-pop-btn" id="copy-edit-btn" role="menuitem">Edit</button>
         <button type="button" class="bar-pop-btn" id="copy-view-btn" role="menuitem">View</button>
       </div>
     </span>
-    <button type="button" class="bar-btn" id="new-btn" title="Open a new blank pad (Alt+N)" aria-label="Open a new blank pad"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg></button>
-    <button type="button" class="bar-btn" id="theme-btn" title="Toggle theme" aria-label="Toggle theme"></button>
-    <button type="button" class="bar-btn" id="about-btn" title="About & shortcuts" aria-label="About & shortcuts">?</button>
+    <button type="button" class="bar-btn bar-desktop-only" id="theme-btn" title="Toggle theme" aria-label="Toggle theme"></button>
+    <button type="button" class="bar-btn bar-desktop-only" id="about-btn" title="About & shortcuts" aria-label="About & shortcuts">?</button>
+    <span class="bar-tool-wrap" id="menu-wrap">
+      <button type="button" class="bar-btn" id="menu-btn" title="Menu" aria-label="Menu" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button>
+      <div id="mobile-menu" role="menu" aria-label="Pad menu">
+        <button type="button" class="mobile-menu-item" id="m-new-btn" role="menuitem"><span class="mobile-menu-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg></span><span>New pad</span></button>
+        <button type="button" class="mobile-menu-item" id="m-lock-btn" role="menuitem"><span class="mobile-menu-icon" id="m-lock-icon"></span><span id="m-lock-label">Lock pad</span></button>
+        <div class="mobile-menu-row" id="m-save-row">
+          <span class="mobile-menu-row-label"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg><span>Save</span></span>
+          <span class="mobile-menu-pills">
+            <button type="button" class="mobile-pill-btn" id="m-save-txt-btn" role="menuitem">TXT</button>
+            <button type="button" class="mobile-pill-btn" id="m-save-png-btn" role="menuitem">PNG</button>
+          </span>
+        </div>
+        <div class="mobile-menu-row" id="m-share-row">
+          <span class="mobile-menu-row-label"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg><span>Share</span></span>
+          <span class="mobile-menu-pills">
+            <button type="button" class="mobile-pill-btn" id="m-copy-edit-btn" role="menuitem">Edit</button>
+            <button type="button" class="mobile-pill-btn" id="m-copy-view-btn" role="menuitem">View</button>
+          </span>
+        </div>
+        <button type="button" class="mobile-menu-item" id="m-share-single-btn" role="menuitem" hidden><span class="mobile-menu-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg></span><span>Share link</span></button>
+        <div class="mobile-menu-sep" aria-hidden="true"></div>
+        <button type="button" class="mobile-menu-item" id="m-theme-btn" role="menuitem"><span class="mobile-menu-icon" id="m-theme-icon"></span><span id="m-theme-label">Dark theme</span></button>
+        <button type="button" class="mobile-menu-item" id="m-about-btn" role="menuitem"><span class="mobile-menu-icon mobile-menu-q" aria-hidden="true">?</span><span>About</span></button>
+      </div>
+    </span>
   </div>
 </div>
 

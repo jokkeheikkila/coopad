@@ -86,6 +86,22 @@
   const copyViewBtn = document.getElementById("copy-view-btn");
   const newBtn = document.getElementById("new-btn");
   const aboutBtn = document.getElementById("about-btn");
+  const menuWrap = document.getElementById("menu-wrap");
+  const menuBtn = document.getElementById("menu-btn");
+  const mLockBtn = document.getElementById("m-lock-btn");
+  const mLockIcon = document.getElementById("m-lock-icon");
+  const mLockLabel = document.getElementById("m-lock-label");
+  const mSaveTxtBtn = document.getElementById("m-save-txt-btn");
+  const mSavePngBtn = document.getElementById("m-save-png-btn");
+  const mShareRow = document.getElementById("m-share-row");
+  const mCopyEditBtn = document.getElementById("m-copy-edit-btn");
+  const mCopyViewBtn = document.getElementById("m-copy-view-btn");
+  const mShareSingleBtn = document.getElementById("m-share-single-btn");
+  const mNewBtn = document.getElementById("m-new-btn");
+  const mThemeBtn = document.getElementById("m-theme-btn");
+  const mThemeIcon = document.getElementById("m-theme-icon");
+  const mThemeLabel = document.getElementById("m-theme-label");
+  const mAboutBtn = document.getElementById("m-about-btn");
   const aboutDialog = document.getElementById("about-dialog");
   const aboutClose = document.getElementById("about-close");
 
@@ -210,6 +226,8 @@
     themeBtn.innerHTML = theme === "dark" ? SUN_ICON : MOON_ICON;
     themeBtn.title = "Switch to " + label.toLowerCase();
     themeBtn.setAttribute("aria-label", themeBtn.title);
+    if (mThemeIcon) mThemeIcon.innerHTML = theme === "dark" ? SUN_ICON : MOON_ICON;
+    if (mThemeLabel) mThemeLabel.textContent = label;
   }
   themeBtn.addEventListener("click", () => {
     const next = activeTheme() === "dark" ? "light" : "dark";
@@ -312,6 +330,24 @@
       : "Lock pad with passphrase";
     lockBtn.title = label;
     lockBtn.setAttribute("aria-label", label);
+    if (mLockBtn) {
+      mLockBtn.classList.toggle("active", isProtected);
+      if (mLockIcon) mLockIcon.innerHTML = isProtected ? LOCK_ICON : UNLOCK_ICON;
+      if (mLockLabel) {
+        mLockLabel.textContent = awaitingPassphrase
+          ? "Unlock pad"
+          : lockState
+          ? "Manage lock"
+          : "Lock pad";
+      }
+    }
+  }
+
+  function updateMobileShareMenu() {
+    if (!mShareRow || !mShareSingleBtn) return;
+    const split = Boolean(canShareReadOnly && !readOnly);
+    mShareRow.hidden = !split;
+    mShareSingleBtn.hidden = split;
   }
 
   function toB64Url(bytes) {
@@ -2250,6 +2286,90 @@
     copyBtn.setAttribute("aria-expanded", String(open));
   }
 
+  function setMobileMenuOpen(open) {
+    if (!menuWrap || !menuBtn) return;
+    menuWrap.classList.toggle("open", open);
+    menuBtn.classList.toggle("active", open);
+    menuBtn.setAttribute("aria-expanded", String(open));
+  }
+
+  if (menuBtn) {
+    menuBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setSaveMenuOpen(false);
+      setCopyMenuOpen(false);
+      setMobileMenuOpen(!menuWrap.classList.contains("open"));
+      menuBtn.blur();
+    });
+  }
+  if (mLockBtn) {
+    mLockBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setMobileMenuOpen(false);
+      openLockDialog();
+    });
+  }
+  if (mSaveTxtBtn) {
+    mSaveTxtBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setMobileMenuOpen(false);
+      if (hasUnsyncedChanges() || dirty) scheduleSave(true);
+      saveDocumentAsTxt();
+    });
+  }
+  if (mSavePngBtn) {
+    mSavePngBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setMobileMenuOpen(false);
+      if (hasUnsyncedChanges() || dirty) scheduleSave(true);
+      saveDocumentAsPng();
+    });
+  }
+  if (mCopyEditBtn) {
+    mCopyEditBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setMobileMenuOpen(false);
+      sharePadLink("edit");
+    });
+  }
+  if (mCopyViewBtn) {
+    mCopyViewBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setMobileMenuOpen(false);
+      sharePadLink("view");
+    });
+  }
+  if (mShareSingleBtn) {
+    mShareSingleBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setMobileMenuOpen(false);
+      sharePadLink();
+    });
+  }
+  if (mNewBtn) {
+    mNewBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setMobileMenuOpen(false);
+      openNewPad();
+    });
+  }
+  if (mThemeBtn) {
+    mThemeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setMobileMenuOpen(false);
+      const next = activeTheme() === "dark" ? "light" : "dark";
+      try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
+      applyTheme(next);
+    });
+  }
+  if (mAboutBtn) {
+    mAboutBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setMobileMenuOpen(false);
+      aboutBtn.click();
+    });
+  }
+
   saveBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     setCopyMenuOpen(false);
@@ -2274,6 +2394,9 @@
     }
     if (copyWrap.classList.contains("open") && !copyWrap.contains(ev.target)) {
       setCopyMenuOpen(false);
+    }
+    if (menuWrap && menuWrap.classList.contains("open") && !menuWrap.contains(ev.target)) {
+      setMobileMenuOpen(false);
     }
   });
 
@@ -2403,9 +2526,15 @@
         return;
       }
     }
-    if (e.key === "Escape" && (saveWrap.classList.contains("open") || copyWrap.classList.contains("open"))) {
+    if (
+      e.key === "Escape" &&
+      (saveWrap.classList.contains("open") ||
+        copyWrap.classList.contains("open") ||
+        (menuWrap && menuWrap.classList.contains("open")))
+    ) {
       setSaveMenuOpen(false);
       setCopyMenuOpen(false);
+      setMobileMenuOpen(false);
       return;
     }
     if (e.key === "Escape" && colAreaDrag && !dialogOpen) {
@@ -2753,6 +2882,7 @@
     noPadSelected = true;
     locked = false;
     setCopyMenuOpen(false);
+    setMobileMenuOpen(false);
     document.body.classList.remove("read-only");
     document.body.classList.add("pile-no-pad");
     editor.readOnly = false;
@@ -2760,6 +2890,7 @@
     editor.placeholder = placeholderText || "No pad selected. Create a new pad or paste a coopad URL in the pile drawer.";
     diagramCtrl.render();
     updateLockBtn();
+    updateMobileShareMenu();
     refreshStatus();
     return true;
   }
@@ -2778,6 +2909,7 @@
     noPadSelected = false;
     locked = false;
     setCopyMenuOpen(false);
+    setMobileMenuOpen(false);
     document.body.classList.remove("pile-no-pad");
     padId = nextId;
     activePadKeyB64 = nextKeyB64;
@@ -2795,6 +2927,7 @@
     if (readOnly) diagramCtrl.cancelActiveAction();
     diagramCtrl.render();
     updateLockBtn();
+    updateMobileShareMenu();
     refreshStatus();
     connect();
     return true;
@@ -2873,6 +3006,7 @@
 
     padId = pathId;
     activePadKeyB64 = keyB64;
+    updateMobileShareMenu();
     padIdBytes = enc.encode(padId);
     padIdLockBytes = enc.encode(padId + "|lock");
     document.body.classList.toggle("read-only", readOnly);
