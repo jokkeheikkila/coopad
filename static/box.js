@@ -872,6 +872,23 @@
   let renamingTagKey = null;
   let dragFromId = null;
   let pendingRemovePileId = "";
+  let activeTagSuggestEl = null;
+  let repositionTagSuggest = null;
+
+  function closeTagSuggest() {
+    if (activeTagSuggestEl) {
+      activeTagSuggestEl.remove();
+      activeTagSuggestEl = null;
+    }
+    repositionTagSuggest = null;
+  }
+
+  pileListEl.addEventListener("scroll", () => {
+    if (repositionTagSuggest) repositionTagSuggest();
+  }, { passive: true });
+  window.addEventListener("resize", () => {
+    if (repositionTagSuggest) repositionTagSuggest();
+  });
 
   function updateStatus() {
     let text = "";
@@ -1048,6 +1065,7 @@
     newPileBtn.disabled = !editable;
     addPileToggle.disabled = !editable;
 
+    closeTagSuggest();
     pileListEl.textContent = "";
 
     if (!viewable) {
@@ -1134,6 +1152,8 @@
           input.select();
         }, 0);
       } else {
+        const nameWrap = document.createElement("span");
+        nameWrap.className = "box-item-name";
         const link = document.createElement("a");
         link.className = "box-item-link" + (pile.n ? "" : " untitled");
         link.href = `/pile/${pile.id}#${pile.k}`;
@@ -1141,98 +1161,260 @@
         link.rel = "noopener noreferrer";
         link.textContent = pile.n || pile.id.slice(0, 10);
         link.title = pile.n ? `${pile.n} (${pile.id})` : pile.id;
-        main.appendChild(link);
-      }
+        nameWrap.appendChild(link);
 
-      if (editingTagsId === pile.id) {
-        const tagInput = document.createElement("input");
-        tagInput.type = "text";
-        tagInput.className = "box-inline-input";
-        tagInput.value = pile.tags.join(", ");
-        tagInput.placeholder = "Tags, comma-separated...";
-        tagInput.setAttribute("aria-label", "Pile tags");
-        let committed = false;
-        const commitTags = (save) => {
-          if (committed) return;
-          committed = true;
-          editingTagsId = null;
-          if (save) {
-            const nextTags = parseTagsInput(tagInput.value);
-            if (JSON.stringify(nextTags) !== JSON.stringify(pile.tags)) {
-              pile.tags = nextTags;
-              markDirty();
-            }
-          }
-          renderAll();
-        };
-        tagInput.addEventListener("keydown", (e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            commitTags(true);
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            commitTags(false);
-          }
-        });
-        tagInput.addEventListener("blur", () => commitTags(true));
-        main.appendChild(tagInput);
-        setTimeout(() => {
-          tagInput.focus();
-          tagInput.select();
-        }, 0);
-      } else {
-        if (pile.tags.length > 0) {
-          const tagsWrap = document.createElement("span");
-          tagsWrap.className = "box-item-tags";
-          for (const t of pile.tags) {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "box-mini-tag" + (selectedTags.has(t.toLowerCase()) ? " selected" : "");
-            btn.textContent = t;
-            btn.title = `Filter by "${t}"`;
-            btn.addEventListener("click", (e) => {
-              e.preventDefault();
-              toggleTagFilter(t.toLowerCase());
-            });
-            tagsWrap.appendChild(btn);
-          }
-          main.appendChild(tagsWrap);
-        }
         if (editable) {
-          const tagBtn = document.createElement("button");
-          tagBtn.type = "button";
-          tagBtn.className = "pile-act-btn box-inline-tag-btn";
-          tagBtn.innerHTML = ICON_TAG;
-          tagBtn.title = "Edit tags";
-          tagBtn.setAttribute("aria-label", "Edit tags");
-          tagBtn.addEventListener("click", (e) => {
+          const renameBtn = document.createElement("button");
+          renameBtn.type = "button";
+          renameBtn.className = "pile-act-btn box-inline-act-btn";
+          renameBtn.innerHTML = ICON_EDIT;
+          renameBtn.title = "Rename pile";
+          renameBtn.setAttribute("aria-label", "Rename pile");
+          renameBtn.addEventListener("mousedown", (e) => e.preventDefault());
+          renameBtn.addEventListener("click", (e) => {
             e.stopPropagation();
-            editingNameId = null;
-            editingTagsId = pile.id;
+            editingTagsId = null;
+            editingNameId = pile.id;
             renderPiles();
           });
-          main.appendChild(tagBtn);
+          nameWrap.appendChild(renameBtn);
         }
+
+        main.appendChild(nameWrap);
+      }
+
+      if (pile.tags.length > 0) {
+        const tagsWrap = document.createElement("span");
+        tagsWrap.className = "box-item-tags";
+        for (const t of pile.tags) {
+          const pill = document.createElement("span");
+          pill.className =
+            "box-mini-tag" +
+            (selectedTags.has(t.toLowerCase()) ? " selected" : "") +
+            (editable && editingNameId !== pile.id ? " has-remove" : "");
+
+          const labelBtn = document.createElement("button");
+          labelBtn.type = "button";
+          labelBtn.className = "box-mini-tag-label";
+          labelBtn.textContent = t;
+          labelBtn.title = `Filter by "${t}"`;
+          labelBtn.addEventListener("click", (e) => {
+            e.preventDefault();
+            toggleTagFilter(t.toLowerCase());
+          });
+          pill.appendChild(labelBtn);
+
+          if (editable && editingNameId !== pile.id) {
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "box-mini-tag-del";
+            delBtn.innerHTML = "&times;";
+            delBtn.title = `Remove tag "${t}"`;
+            delBtn.setAttribute("aria-label", `Remove tag "${t}"`);
+            delBtn.addEventListener("mousedown", (e) => e.preventDefault());
+            delBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const targetKey = t.toLowerCase();
+              const next = pile.tags.filter((x) => x.toLowerCase() !== targetKey);
+              if (next.length !== pile.tags.length) {
+                pile.tags = next;
+                markDirty();
+                renderAll();
+              }
+            });
+            pill.appendChild(delBtn);
+          }
+
+          tagsWrap.appendChild(pill);
+        }
+        main.appendChild(tagsWrap);
+      }
+
+      if (editable && editingTagsId === pile.id && pile.tags.length < MAX_TAGS_PER_PILE) {
+        const tagInput = document.createElement("input");
+        tagInput.type = "text";
+        tagInput.className = "box-tag-add-input";
+        tagInput.maxLength = MAX_TAG_LEN;
+        tagInput.placeholder = "Add tag...";
+        tagInput.setAttribute("aria-label", "Add tag");
+        tagInput.setAttribute("autocomplete", "off");
+
+        const suggestEl = document.createElement("div");
+        suggestEl.className = "box-tag-suggest";
+        suggestEl.setAttribute("role", "listbox");
+        suggestEl.hidden = true;
+        document.body.appendChild(suggestEl);
+        activeTagSuggestEl = suggestEl;
+
+        const allBoxTags = collectAllTags();
+        const canonicalByKey = new Map(allBoxTags.map((t) => [t.key, t.label]));
+        const pileTagKeys = new Set(pile.tags.map((t) => t.toLowerCase()));
+        let currentSuggestions = [];
+        let activeIdx = -1;
+        let finished = false;
+
+        const positionSuggest = () => {
+          if (suggestEl.hidden) return;
+          const r = tagInput.getBoundingClientRect();
+          const left = Math.max(8, Math.min(r.left, window.innerWidth - 180));
+          suggestEl.style.left = left + "px";
+          suggestEl.style.minWidth = Math.max(160, Math.round(r.width)) + "px";
+          if (window.innerHeight - r.bottom < 160 && r.top > 180) {
+            suggestEl.style.top = "auto";
+            suggestEl.style.bottom = window.innerHeight - r.top + 4 + "px";
+          } else {
+            suggestEl.style.bottom = "auto";
+            suggestEl.style.top = r.bottom + 4 + "px";
+          }
+        };
+        repositionTagSuggest = positionSuggest;
+
+        const addTagsToPile = (raw, keepOpen) => {
+          if (finished) return;
+          finished = true;
+          const parsed = parseTagsInput(raw).map((t) => canonicalByKey.get(t.toLowerCase()) || t);
+          const nextTags = sanitizeTags(pile.tags.concat(parsed));
+          if (JSON.stringify(nextTags) !== JSON.stringify(pile.tags)) {
+            pile.tags = nextTags;
+            markDirty();
+          }
+          if (!keepOpen || pile.tags.length >= MAX_TAGS_PER_PILE) {
+            editingTagsId = null;
+          }
+          closeTagSuggest();
+          renderAll();
+        };
+
+        const closeAddTag = () => {
+          if (finished) return;
+          finished = true;
+          editingTagsId = null;
+          closeTagSuggest();
+          renderAll();
+        };
+
+        const updateSuggestions = () => {
+          const q = tagInput.value.trim().toLowerCase();
+          const candidates = allBoxTags.filter((t) => !pileTagKeys.has(t.key));
+          const filtered = q
+            ? candidates.filter((t) => t.key.includes(q))
+            : candidates.slice();
+          filtered.sort((a, b) => {
+            if (q) {
+              const aPre = a.key.startsWith(q) ? 0 : 1;
+              const bPre = b.key.startsWith(q) ? 0 : 1;
+              if (aPre !== bPre) return aPre - bPre;
+            }
+            if (b.count !== a.count) return b.count - a.count;
+            return a.label.localeCompare(b.label, undefined, { sensitivity: "base" });
+          });
+          currentSuggestions = filtered.slice(0, 12);
+          activeIdx = -1;
+          suggestEl.textContent = "";
+          if (currentSuggestions.length === 0) {
+            suggestEl.hidden = true;
+            return;
+          }
+          currentSuggestions.forEach((item, idx) => {
+            const opt = document.createElement("button");
+            opt.type = "button";
+            opt.className = "box-tag-suggest-item";
+            opt.setAttribute("role", "option");
+            const lbl = document.createElement("span");
+            lbl.textContent = item.label;
+            const cnt = document.createElement("span");
+            cnt.className = "box-tag-suggest-count";
+            cnt.textContent = String(item.count);
+            opt.appendChild(lbl);
+            opt.appendChild(cnt);
+            opt.addEventListener("mousedown", (e) => e.preventDefault());
+            opt.addEventListener("mouseenter", () => {
+              activeIdx = idx;
+              syncActiveOption();
+            });
+            opt.addEventListener("click", () => addTagsToPile(item.label, true));
+            suggestEl.appendChild(opt);
+          });
+          suggestEl.hidden = false;
+          positionSuggest();
+        };
+
+        const syncActiveOption = () => {
+          const opts = suggestEl.querySelectorAll(".box-tag-suggest-item");
+          opts.forEach((el, i) => el.classList.toggle("active", i === activeIdx));
+          if (activeIdx >= 0 && opts[activeIdx]) {
+            opts[activeIdx].scrollIntoView({ block: "nearest" });
+          }
+        };
+
+        tagInput.addEventListener("input", updateSuggestions);
+        tagInput.addEventListener("keydown", (e) => {
+          if (e.key === "ArrowDown") {
+            if (currentSuggestions.length > 0) {
+              e.preventDefault();
+              activeIdx = (activeIdx + 1) % currentSuggestions.length;
+              syncActiveOption();
+            }
+          } else if (e.key === "ArrowUp") {
+            if (currentSuggestions.length > 0) {
+              e.preventDefault();
+              activeIdx = activeIdx <= 0 ? currentSuggestions.length - 1 : activeIdx - 1;
+              syncActiveOption();
+            }
+          } else if (e.key === "Enter") {
+            e.preventDefault();
+            if (activeIdx >= 0 && currentSuggestions[activeIdx]) {
+              addTagsToPile(currentSuggestions[activeIdx].label, true);
+            } else if (tagInput.value.trim()) {
+              addTagsToPile(tagInput.value, true);
+            } else {
+              closeAddTag();
+            }
+          } else if (e.key === ",") {
+            if (tagInput.value.trim()) {
+              e.preventDefault();
+              addTagsToPile(tagInput.value, true);
+            }
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            closeAddTag();
+          }
+        });
+        tagInput.addEventListener("blur", () => {
+          if (tagInput.value.trim()) {
+            addTagsToPile(tagInput.value, false);
+          } else {
+            closeAddTag();
+          }
+        });
+
+        main.appendChild(tagInput);
+        setTimeout(() => {
+          if (!tagInput.isConnected) return;
+          tagInput.focus();
+          updateSuggestions();
+        }, 0);
+      } else if (editable && editingNameId !== pile.id && pile.tags.length < MAX_TAGS_PER_PILE) {
+        const tagBtn = document.createElement("button");
+        tagBtn.type = "button";
+        tagBtn.className = "pile-act-btn box-inline-act-btn";
+        tagBtn.innerHTML = ICON_TAG;
+        tagBtn.title = "Add tag";
+        tagBtn.setAttribute("aria-label", "Add tag");
+        tagBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          editingNameId = null;
+          editingTagsId = pile.id;
+          renderPiles();
+        });
+        main.appendChild(tagBtn);
       }
 
       row.appendChild(main);
 
-      if (editable) {
+      if (editable && editingNameId !== pile.id && editingTagsId !== pile.id) {
         const actions = document.createElement("div");
         actions.className = "box-item-actions";
-
-        const renameBtn = document.createElement("button");
-        renameBtn.type = "button";
-        renameBtn.className = "pile-act-btn";
-        renameBtn.innerHTML = ICON_EDIT;
-        renameBtn.title = "Rename pile";
-        renameBtn.setAttribute("aria-label", "Rename pile");
-        renameBtn.addEventListener("click", () => {
-          editingTagsId = null;
-          editingNameId = pile.id;
-          renderPiles();
-        });
-        actions.appendChild(renameBtn);
 
         const archBtn = document.createElement("button");
         archBtn.type = "button";

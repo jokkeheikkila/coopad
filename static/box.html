@@ -180,12 +180,19 @@
   .box-item.drop-before::before { top: -2px; }
   .box-item.drop-after::after { bottom: -2px; }
   .box-item-main {
-    flex: 1;
+    flex: 0 1 auto;
     min-width: 0;
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+  }
+  .box-item-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    max-width: 100%;
   }
   .box-item-link {
     color: var(--fg);
@@ -210,9 +217,10 @@
     }
   }
   .box-inline-input {
-    flex: 1 1 180px;
+    flex: 0 1 260px;
+    width: 260px;
     min-width: 120px;
-    max-width: 360px;
+    max-width: 100%;
     padding: 5px 8px;
     border-radius: 6px;
     border: 1px solid var(--accent);
@@ -225,37 +233,135 @@
   .box-item-tags {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
     flex-wrap: wrap;
     min-width: 0;
   }
   .box-mini-tag {
-    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
     background: var(--remote-bg);
     color: var(--remote-fg);
     font: inherit;
-    font-size: 11.5px;
-    padding: 1px 7px;
+    font-size: 12.5px;
+    padding: 3px 10px;
     border-radius: 999px;
-    cursor: pointer;
     line-height: 1.4;
+  }
+  .box-mini-tag.has-remove {
+    padding-right: 5px;
   }
   .box-mini-tag.selected {
     background: var(--link);
     border-color: var(--link);
     color: #fff;
   }
-  .box-inline-tag-btn {
+  .box-mini-tag-label {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 0;
+    cursor: pointer;
+    line-height: inherit;
+  }
+  .box-mini-tag-del {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    opacity: 0.55;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    line-height: 1;
+    transition: opacity 0.12s ease, background-color 0.12s ease;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .box-mini-tag-del:hover {
+      opacity: 1;
+      background: color-mix(in srgb, currentColor 14%, transparent);
+    }
+  }
+  .box-tag-add-input {
+    flex: 0 1 160px;
+    width: 160px;
+    min-width: 100px;
+    max-width: 100%;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--accent);
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 12.5px;
+    outline: 0;
+  }
+  .box-tag-suggest {
+    position: fixed;
+    z-index: 40;
+    min-width: 160px;
+    max-width: 260px;
+    max-height: 200px;
+    overflow-y: auto;
+    padding: 4px;
+    border-radius: 10px;
+    border: 1px solid var(--pill-border);
+    background: var(--dialog-bg);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .box-tag-suggest[hidden] {
+    display: none;
+  }
+  .box-tag-suggest-item {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 12.5px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: left;
+  }
+  .box-tag-suggest-item:hover,
+  .box-tag-suggest-item.active {
+    background: var(--remote-bg);
+    color: var(--link);
+  }
+  .box-tag-suggest-count {
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .box-inline-act-btn {
     opacity: 0;
     transition: opacity 0.12s ease;
+    flex-shrink: 0;
   }
-  .box-item:hover .box-inline-tag-btn,
-  .box-item:focus-within .box-inline-tag-btn {
+  .box-item:hover .box-inline-act-btn,
+  .box-item:focus-within .box-inline-act-btn {
     opacity: 1;
   }
   @media (hover: none) and (pointer: coarse) {
-    .box-inline-tag-btn {
+    .box-inline-act-btn {
       opacity: 1;
     }
   }
@@ -298,7 +404,9 @@
     margin-left: auto;
   }
   #box-clear-tags[hidden] {
-    display: none;
+    display: inline-flex;
+    visibility: hidden;
+    pointer-events: none;
   }
   #box-tags-area {
     flex: 1;
