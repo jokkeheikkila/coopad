@@ -253,13 +253,20 @@ html, body {
   right: 24px;
   bottom: 28px;
   display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  max-width: calc(100vw - 48px);
+  z-index: 10;
+}
+#dock-row {
+  display: inline-flex;
   flex-direction: row;
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
   gap: 10px;
-  max-width: calc(100vw - 48px);
-  z-index: 10;
+  max-width: 100%;
 }
 #mode-dock {
   display: inline-flex;
@@ -886,10 +893,12 @@ dialog a:hover { text-decoration: underline; }
 @media (hover: none) and (pointer: coarse) {
   .dlg-shortcuts { display: none; }
 }
-#menu-wrap {
+#menu-wrap,
+#pile-menu-wrap {
   display: none;
 }
-#mobile-menu {
+#mobile-menu,
+#pile-mobile-menu {
   position: absolute;
   bottom: calc(100% + 12px);
   right: -4px;
@@ -900,15 +909,14 @@ dialog a:hover { text-decoration: underline; }
   min-width: 215px;
   padding: 6px;
   border-radius: 14px;
-  background: var(--pill-bg);
+  background: var(--kbd-bg);
   border: 1px solid var(--pill-border);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   z-index: 16;
   white-space: nowrap;
 }
-#menu-wrap.open #mobile-menu {
+#menu-wrap.open #mobile-menu,
+#pile-menu-wrap.open #pile-mobile-menu {
   display: flex;
 }
 .mobile-menu-item {
@@ -1022,7 +1030,8 @@ dialog a:hover { text-decoration: underline; }
   .bar-desktop-only {
     display: none !important;
   }
-  #menu-wrap {
+  #menu-wrap,
+  #pile-menu-wrap {
     display: inline-flex;
   }
 }
@@ -1032,6 +1041,9 @@ dialog a:hover { text-decoration: underline; }
     bottom: 16px;
     gap: 8px;
     max-width: calc(100vw - 24px);
+  }
+  #dock-row {
+    gap: 8px;
   }
   #mode-dock {
     gap: 4px;
@@ -1081,11 +1093,12 @@ body.pile-no-pad #m-lock-btn,
 body.pile-no-pad #m-save-row,
 body.pile-no-pad #m-share-row,
 body.pile-no-pad #m-share-single-btn,
-body.pile-no-pad .mobile-menu-sep {
+body.pile-no-pad #mobile-menu .mobile-menu-sep {
   display: none;
 }
 body.pile-read-only .pile-top,
 body.pile-read-only #pile-lock-btn,
+body.pile-read-only #pm-lock-btn,
 body.pile-read-only .pile-item-actions,
 body.pile-read-only .pile-drag-handle {
   display: none;

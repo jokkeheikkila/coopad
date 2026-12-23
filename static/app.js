@@ -2306,7 +2306,7 @@
     mLockBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       setMobileMenuOpen(false);
-      openLockDialog();
+      lockBtn.click();
     });
   }
   if (mSaveTxtBtn) {

@@ -569,19 +569,39 @@
     '<div id="pile-list" class="pile-list" role="list"></div>' +
     '<div id="pile-bar" role="toolbar" aria-label="Pile tools">' +
       '<span class="pile-ro-badge" id="pile-ro-badge" hidden>View only</span>' +
-      '<button type="button" class="bar-btn" id="pile-new-pile-btn" title="Open a new empty pile" aria-label="Open a new empty pile">' +
+      '<button type="button" class="bar-btn bar-desktop-only" id="pile-new-pile-btn" title="Open a new empty pile" aria-label="Open a new empty pile">' +
         '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.6 18.5H3.2A1.2 1.2 0 0 1 2 17.3V2.7A1.2 1.2 0 0 1 3.2 1.5H11l1.7 1.7"/><g transform="translate(8.5 4.2) rotate(16 6.5 8.5)"><path d="M1.2 0h7.6L13 4.2v11.6a1.2 1.2 0 0 1-1.2 1.2H1.2A1.2 1.2 0 0 1 0 15.8V1.2A1.2 1.2 0 0 1 1.2 0z"/><polyline points="8.8 0 8.8 4.2 13 4.2"/><line x1="6.5" y1="8.7" x2="6.5" y2="13.3"/><line x1="4.2" y1="11" x2="8.8" y2="11"/></g></svg>' +
       '</button>' +
-      '<button type="button" class="bar-btn" id="pile-lock-btn" title="Lock pile with passphrase" aria-label="Lock pile with passphrase" aria-pressed="false">' +
+      '<button type="button" class="bar-btn bar-desktop-only" id="pile-lock-btn" title="Lock pile with passphrase" aria-label="Lock pile with passphrase" aria-pressed="false">' +
         '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>' +
       '</button>' +
-      '<span class="bar-tool-wrap" id="pile-copy-wrap">' +
+      '<span class="bar-tool-wrap bar-desktop-only" id="pile-copy-wrap">' +
         '<button type="button" class="bar-btn" id="pile-copy-btn" title="Copy pile share link" aria-label="Copy pile share link" aria-expanded="false">' +
           '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>' +
         '</button>' +
         '<div class="bar-popover" role="menu" aria-label="Share pile access">' +
           '<button type="button" class="bar-pop-btn" id="pile-copy-edit-btn" role="menuitem">Edit</button>' +
           '<button type="button" class="bar-pop-btn" id="pile-copy-view-btn" role="menuitem">View</button>' +
+        '</div>' +
+      '</span>' +
+      '<span class="bar-tool-wrap" id="pile-menu-wrap">' +
+        '<button type="button" class="bar-btn" id="pile-menu-btn" title="Pile menu" aria-label="Pile menu" aria-expanded="false">' +
+          '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>' +
+        '</button>' +
+        '<div id="pile-mobile-menu" role="menu" aria-label="Pile menu">' +
+          '<button type="button" class="mobile-menu-item" id="pm-new-pile-btn" role="menuitem"><span class="mobile-menu-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.6 18.5H3.2A1.2 1.2 0 0 1 2 17.3V2.7A1.2 1.2 0 0 1 3.2 1.5H11l1.7 1.7"/><g transform="translate(8.5 4.2) rotate(16 6.5 8.5)"><path d="M1.2 0h7.6L13 4.2v11.6a1.2 1.2 0 0 1-1.2 1.2H1.2A1.2 1.2 0 0 1 0 15.8V1.2A1.2 1.2 0 0 1 1.2 0z"/><polyline points="8.8 0 8.8 4.2 13 4.2"/><line x1="6.5" y1="8.7" x2="6.5" y2="13.3"/><line x1="4.2" y1="11" x2="8.8" y2="11"/></g></svg></span><span>New pile</span></button>' +
+          '<button type="button" class="mobile-menu-item" id="pm-lock-btn" role="menuitem"><span class="mobile-menu-icon" id="pm-lock-icon"></span><span id="pm-lock-label">Lock pile</span></button>' +
+          '<div class="mobile-menu-row" id="pm-share-row">' +
+            '<span class="mobile-menu-row-label"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg><span>Share</span></span>' +
+            '<span class="mobile-menu-pills">' +
+              '<button type="button" class="mobile-pill-btn" id="pm-copy-edit-btn" role="menuitem">Edit</button>' +
+              '<button type="button" class="mobile-pill-btn" id="pm-copy-view-btn" role="menuitem">View</button>' +
+            '</span>' +
+          '</div>' +
+          '<button type="button" class="mobile-menu-item" id="pm-share-single-btn" role="menuitem" hidden><span class="mobile-menu-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg></span><span>Share pile</span></button>' +
+          '<div class="mobile-menu-sep" aria-hidden="true"></div>' +
+          '<button type="button" class="mobile-menu-item" id="pm-theme-btn" role="menuitem"><span class="mobile-menu-icon" id="pm-theme-icon"></span><span id="pm-theme-label">Dark theme</span></button>' +
+          '<button type="button" class="mobile-menu-item" id="pm-about-btn" role="menuitem"><span class="mobile-menu-icon mobile-menu-q" aria-hidden="true">?</span><span>About</span></button>' +
         '</div>' +
       '</span>' +
     '</div>';
@@ -666,6 +686,20 @@
   const copyPileEditBtn = document.getElementById("pile-copy-edit-btn");
   const copyPileViewBtn = document.getElementById("pile-copy-view-btn");
   const newPileBtn = document.getElementById("pile-new-pile-btn");
+  const pileMenuWrap = document.getElementById("pile-menu-wrap");
+  const pileMenuBtn = document.getElementById("pile-menu-btn");
+  const pmNewPileBtn = document.getElementById("pm-new-pile-btn");
+  const pmLockBtn = document.getElementById("pm-lock-btn");
+  const pmLockIcon = document.getElementById("pm-lock-icon");
+  const pmLockLabel = document.getElementById("pm-lock-label");
+  const pmShareRow = document.getElementById("pm-share-row");
+  const pmCopyEditBtn = document.getElementById("pm-copy-edit-btn");
+  const pmCopyViewBtn = document.getElementById("pm-copy-view-btn");
+  const pmShareSingleBtn = document.getElementById("pm-share-single-btn");
+  const pmThemeBtn = document.getElementById("pm-theme-btn");
+  const pmThemeIcon = document.getElementById("pm-theme-icon");
+  const pmThemeLabel = document.getElementById("pm-theme-label");
+  const pmAboutBtn = document.getElementById("pm-about-btn");
   const pileRemoveClose = document.getElementById("pile-remove-close");
   const pileRemoveCancelBtn = document.getElementById("pile-remove-cancel-btn");
   const pileRemoveConfirmBtn = document.getElementById("pile-remove-confirm-btn");
@@ -694,6 +728,10 @@
     '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>';
   const LOCK_ICON =
     '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+  const SUN_ICON =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+  const MOON_ICON =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
   const EYE_ICON = pileLockEyeBtn.innerHTML;
   const EYE_OFF_ICON =
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
@@ -724,6 +762,24 @@
       : "Lock pile with passphrase";
     pileLockBtn.title = label;
     pileLockBtn.setAttribute("aria-label", label);
+    if (pmLockBtn) {
+      pmLockBtn.classList.toggle("active", isProtected);
+      if (pmLockIcon) pmLockIcon.innerHTML = isProtected ? LOCK_ICON : UNLOCK_ICON;
+      if (pmLockLabel) {
+        pmLockLabel.textContent = pileAwaitingPassphrase
+          ? "Unlock pile"
+          : pileLockState
+          ? "Manage lock"
+          : "Lock pile";
+      }
+    }
+  }
+
+  function updatePileMobileShareMenu() {
+    if (!pmShareRow || !pmShareSingleBtn) return;
+    const split = Boolean(pileCanShareReadOnly && !pileReadOnly);
+    pmShareRow.hidden = !split;
+    pmShareSingleBtn.hidden = split;
   }
 
   function setPilePassVisibility(show) {
@@ -1391,14 +1447,97 @@
     copyPileBtn.setAttribute("aria-expanded", String(open));
   }
 
+  function updatePileMobileTheme() {
+    if (!pmThemeIcon || !pmThemeLabel) return;
+    const isDark = document.documentElement.dataset.theme === "dark";
+    pmThemeIcon.innerHTML = isDark ? SUN_ICON : MOON_ICON;
+    pmThemeLabel.textContent = isDark ? "Light theme" : "Dark theme";
+  }
+
+  function setPileMobileMenuOpen(open) {
+    if (!pileMenuWrap || !pileMenuBtn) return;
+    if (open) updatePileMobileTheme();
+    pileMenuWrap.classList.toggle("open", open);
+    pileMenuBtn.classList.toggle("active", open);
+    pileMenuBtn.setAttribute("aria-expanded", String(open));
+  }
+
+  if (pileMenuBtn) {
+    pileMenuBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setPileCopyMenuOpen(false);
+      setPileMobileMenuOpen(!pileMenuWrap.classList.contains("open"));
+      pileMenuBtn.blur();
+    });
+  }
+  if (pmNewPileBtn) {
+    pmNewPileBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setPileMobileMenuOpen(false);
+      window.open("/pile", "_blank", "noopener");
+    });
+  }
+  if (pmLockBtn) {
+    pmLockBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setPileMobileMenuOpen(false);
+      pileLockBtn.click();
+    });
+  }
+  if (pmCopyEditBtn) {
+    pmCopyEditBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setPileMobileMenuOpen(false);
+      sharePileLink("edit");
+    });
+  }
+  if (pmCopyViewBtn) {
+    pmCopyViewBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setPileMobileMenuOpen(false);
+      sharePileLink("view");
+    });
+  }
+  if (pmShareSingleBtn) {
+    pmShareSingleBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setPileMobileMenuOpen(false);
+      sharePileLink();
+    });
+  }
+  if (pmThemeBtn) {
+    pmThemeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setPileMobileMenuOpen(false);
+      const themeBtnEl = document.getElementById("theme-btn");
+      if (themeBtnEl) themeBtnEl.click();
+      updatePileMobileTheme();
+    });
+  }
+  if (pmAboutBtn) {
+    pmAboutBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setPileMobileMenuOpen(false);
+      const aboutBtnEl = document.getElementById("about-btn");
+      if (aboutBtnEl) aboutBtnEl.click();
+    });
+  }
+
   window.addEventListener("pointerdown", (ev) => {
     if (pileCopyWrap.classList.contains("open") && !pileCopyWrap.contains(ev.target)) {
       setPileCopyMenuOpen(false);
     }
+    if (pileMenuWrap && pileMenuWrap.classList.contains("open") && !pileMenuWrap.contains(ev.target)) {
+      setPileMobileMenuOpen(false);
+    }
   });
   window.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && pileCopyWrap.classList.contains("open")) {
+    if (
+      ev.key === "Escape" &&
+      (pileCopyWrap.classList.contains("open") || (pileMenuWrap && pileMenuWrap.classList.contains("open")))
+    ) {
       setPileCopyMenuOpen(false);
+      setPileMobileMenuOpen(false);
     }
   });
 
@@ -1823,6 +1962,9 @@
     pileId = pathId;
     document.body.classList.toggle("pile-read-only", pileReadOnly);
     if (pileRoBadgeEl) pileRoBadgeEl.hidden = !pileReadOnly;
+    updatePileLockBtn();
+    updatePileMobileShareMenu();
+    updatePileMobileTheme();
     if (pileReadOnly) {
       editorApi.closePad("Select a pad from the pile drawer to view it.");
     }
