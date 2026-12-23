@@ -10,6 +10,7 @@ pub const DEFAULT_MAX_DB_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub enum StoreTable {
     Pads,
     Piles,
+    Boxes,
 }
 
 #[derive(Clone)]
@@ -129,6 +130,16 @@ impl Db {
                 write_hash       BLOB
             ) WITHOUT ROWID;
 
+            CREATE TABLE IF NOT EXISTS boxes (
+                id               TEXT PRIMARY KEY,
+                version          INTEGER NOT NULL,
+                ciphertext       BLOB NOT NULL,
+                created_at       INTEGER NOT NULL,
+                updated_at       INTEGER NOT NULL,
+                last_accessed_at INTEGER NOT NULL,
+                write_hash       BLOB
+            ) WITHOUT ROWID;
+
             CREATE TABLE IF NOT EXISTS server_meta (
                 key   TEXT PRIMARY KEY,
                 value BLOB NOT NULL
@@ -235,6 +246,10 @@ impl Db {
         self.load_record(StoreTable::Piles, id).await
     }
 
+    pub async fn load_box(&self, id: String) -> Result<Option<PadRecord>, DbError> {
+        self.load_record(StoreTable::Boxes, id).await
+    }
+
     pub async fn load_record(
         &self,
         table: StoreTable,
@@ -254,6 +269,12 @@ impl Db {
             }
             StoreTable::Piles => {
                 "UPDATE piles
+                 SET last_accessed_at = ?2
+                 WHERE id = ?1
+                 RETURNING version, created_at, updated_at, ciphertext"
+            }
+            StoreTable::Boxes => {
+                "UPDATE boxes
                  SET last_accessed_at = ?2
                  WHERE id = ?1
                  RETURNING version, created_at, updated_at, ciphertext"
@@ -304,6 +325,16 @@ impl Db {
             .await
     }
 
+    pub async fn save_box(
+        &self,
+        id: String,
+        expected_version: u64,
+        ciphertext: Vec<u8>,
+    ) -> Result<SaveOutcome, DbError> {
+        self.save_record(StoreTable::Boxes, id, expected_version, ciphertext, None)
+            .await
+    }
+
     pub async fn save_record(
         &self,
         table: StoreTable,
@@ -332,6 +363,14 @@ impl Db {
                 "INSERT INTO piles (id, version, ciphertext, created_at, updated_at, last_accessed_at, write_hash)
                  VALUES (?1, 1, ?2, ?3, ?3, ?3, ?4)",
                 "UPDATE piles
+                 SET version = ?2, ciphertext = ?3, updated_at = ?4
+                 WHERE id = ?1",
+            ),
+            StoreTable::Boxes => (
+                "SELECT version, created_at, updated_at, ciphertext, write_hash FROM boxes WHERE id = ?1",
+                "INSERT INTO boxes (id, version, ciphertext, created_at, updated_at, last_accessed_at, write_hash)
+                 VALUES (?1, 1, ?2, ?3, ?3, ?3, ?4)",
+                "UPDATE boxes
                  SET version = ?2, ciphertext = ?3, updated_at = ?4
                  WHERE id = ?1",
             ),
@@ -428,6 +467,8 @@ pub struct DbStats {
     pub pad_count: u64,
     pub pile_count: u64,
     pub pile_total_ciphertext_bytes: u64,
+    pub box_count: u64,
+    pub box_total_ciphertext_bytes: u64,
     pub total_ciphertext_bytes: u64,
     pub avg_ciphertext_bytes: u64,
     pub min_ciphertext_bytes: u64,
@@ -524,6 +565,24 @@ pub fn database_stats(path: &Path) -> Result<DbStats, DbError> {
         (0, 0)
     };
 
+    let has_boxes_table: bool = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'boxes'",
+            [],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+    let (box_count, box_total_bytes): (i64, i64) = if has_boxes_table {
+        conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(length(ciphertext)), 0) FROM boxes",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+    } else {
+        (0, 0)
+    };
+
     let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
     let page_count: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
     let freelist_count: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
@@ -537,6 +596,8 @@ pub fn database_stats(path: &Path) -> Result<DbStats, DbError> {
         pad_count: pad_count.max(0) as u64,
         pile_count: pile_count.max(0) as u64,
         pile_total_ciphertext_bytes: pile_total_bytes.max(0) as u64,
+        box_count: box_count.max(0) as u64,
+        box_total_ciphertext_bytes: box_total_bytes.max(0) as u64,
         total_ciphertext_bytes: total_bytes.max(0) as u64,
         avg_ciphertext_bytes: avg_bytes.max(0.0).round() as u64,
         min_ciphertext_bytes: min_bytes.max(0) as u64,

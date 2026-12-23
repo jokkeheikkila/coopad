@@ -38,13 +38,16 @@ pub const DEFAULT_MAX_PAD_BYTES: usize = 256 * 1024;
 pub const DEFAULT_MAX_CONNS_PER_IP: usize = 20;
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
+const BOX_HTML: &str = include_str!("../static/box.html");
 const STYLE_CSS: &str = include_str!("../static/style.css");
 const ASCII_JS: &str = include_str!("../static/ascii.js");
 const DIAGRAMS_JS: &str = include_str!("../static/diagrams.js");
 const APP_JS: &str = include_str!("../static/app.js");
 const PILE_JS: &str = include_str!("../static/pile.js");
+const BOX_JS: &str = include_str!("../static/box.js");
 const FAVICON_SVG: &str = include_str!("../static/favicon.svg");
 const PILE_FAVICON_SVG: &str = include_str!("../static/pile-favicon.svg");
+const BOX_FAVICON_SVG: &str = include_str!("../static/box-favicon.svg");
 const MANIFEST_JSON: &str = include_str!("../static/manifest.webmanifest");
 const ROBOTS_TXT: &str = "\
 User-agent: SkypeUriPreview\nAllow: /\n\n\
@@ -93,6 +96,7 @@ const CSP_HEADER: &str = "default-src 'none'; script-src 'self'; style-src 'self
 static PAD_HTML: OnceLock<String> = OnceLock::new();
 static PILE_INDEX_HTML: OnceLock<String> = OnceLock::new();
 static PILE_ITEM_HTML: OnceLock<String> = OnceLock::new();
+static BOX_ITEM_HTML: OnceLock<String> = OnceLock::new();
 
 fn pad_html() -> &'static str {
     PAD_HTML.get_or_init(|| {
@@ -139,6 +143,26 @@ fn pile_html(is_pile_item: bool) -> &'static str {
     }
 }
 
+fn box_html(is_box_item: bool) -> &'static str {
+    if is_box_item {
+        BOX_ITEM_HTML.get_or_init(|| {
+            BOX_HTML
+                .lines()
+                .filter(|line| {
+                    let t = line.trim();
+                    t != "<meta property=\"og:site_name\" content=\"coopad\">"
+                        && t != "<meta property=\"og:title\" content=\"coopad/box\">"
+                        && t != "<title>coopad/box</title>"
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n"
+        })
+    } else {
+        BOX_HTML
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: Db,
@@ -173,6 +197,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/pile/session/{pile_id}", post(create_pile_session))
         .route("/pile/ws/{pile_id}", get(ws_pile_handler))
         .route("/pile/{pile_id}", get(serve_pile))
+        .route("/box", get(serve_box_index))
+        .route("/box/", get(serve_box_index))
+        .route("/box/session/{box_id}", post(create_box_session))
+        .route("/box/ws/{box_id}", get(ws_box_handler))
+        .route("/box/{box_id}", get(serve_box))
         .route("/health", get(health))
         .route("/robots.txt", get(serve_robots))
         .route("/style.css", get(serve_style_css))
@@ -180,8 +209,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/diagrams.js", get(serve_diagrams_js))
         .route("/app.js", get(serve_app_js))
         .route("/pile.js", get(serve_pile_js))
+        .route("/box.js", get(serve_box_js))
         .route("/favicon.svg", get(serve_favicon_svg))
         .route("/pile-favicon.svg", get(serve_pile_favicon_svg))
+        .route("/box-favicon.svg", get(serve_box_favicon_svg))
         .route("/favicon.ico", get(serve_favicon))
         .route("/manifest.webmanifest", get(serve_manifest))
         .route("/session/{pad_id}", post(create_session))
@@ -350,6 +381,15 @@ async fn serve_pile_js(headers: HeaderMap) -> Response {
     )
 }
 
+async fn serve_box_js(headers: HeaderMap) -> Response {
+    asset_response(
+        &headers,
+        "application/javascript; charset=utf-8",
+        "no-cache",
+        BOX_JS,
+    )
+}
+
 async fn serve_favicon_svg(headers: HeaderMap) -> Response {
     asset_response(
         &headers,
@@ -365,6 +405,15 @@ async fn serve_pile_favicon_svg(headers: HeaderMap) -> Response {
         "image/svg+xml; charset=utf-8",
         "public, max-age=86400",
         PILE_FAVICON_SVG,
+    )
+}
+
+async fn serve_box_favicon_svg(headers: HeaderMap) -> Response {
+    asset_response(
+        &headers,
+        "image/svg+xml; charset=utf-8",
+        "public, max-age=86400",
+        BOX_FAVICON_SVG,
     )
 }
 
@@ -462,6 +511,21 @@ async fn serve_pile(
     html_response(&headers, &state, true, pile_html(true))
 }
 
+async fn serve_box_index(headers: HeaderMap, State(state): State<AppState>) -> Response {
+    html_response(&headers, &state, false, box_html(false))
+}
+
+async fn serve_box(
+    Path(box_id): Path<String>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Response {
+    if !is_valid_pad_id(&box_id) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    html_response(&headers, &state, true, box_html(true))
+}
+
 pub fn extract_client_ip(headers: &HeaderMap, addr: SocketAddr, trust_proxy: bool) -> IpAddr {
     if trust_proxy {
         // Behind a single trusted reverse proxy, the rightmost X-Forwarded-For entry
@@ -498,6 +562,16 @@ async fn create_pile_session(
 ) -> Response {
     let scope = format!("pile:{pile_id}");
     create_scoped_session(&pile_id, &scope, addr, &headers, &state)
+}
+
+async fn create_box_session(
+    Path(box_id): Path<String>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Response {
+    let scope = format!("box:{box_id}");
+    create_scoped_session(&box_id, &scope, addr, &headers, &state)
 }
 
 fn create_scoped_session(
@@ -566,6 +640,18 @@ async fn ws_pile_handler(
 ) -> Response {
     let scope = format!("pile:{pile_id}");
     ws_scoped_handler(ws, StoreTable::Piles, pile_id, scope, uri, addr, headers, state)
+}
+
+async fn ws_box_handler(
+    ws: WebSocketUpgrade,
+    Path(box_id): Path<String>,
+    uri: Uri,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Response {
+    let scope = format!("box:{box_id}");
+    ws_scoped_handler(ws, StoreTable::Boxes, box_id, scope, uri, addr, headers, state)
 }
 
 #[allow(clippy::too_many_arguments)]

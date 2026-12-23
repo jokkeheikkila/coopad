@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="description" content="Secure co-op box for grouping piles.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="coopad">
+<meta property="og:title" content="coopad/box">
+<meta property="og:description" content="Secure co-op box for grouping piles.">
+<meta name="theme-color" id="theme-color" content="#f2eee7">
+<link rel="icon" type="image/svg+xml" href="/box-favicon.svg">
+<link rel="stylesheet" href="/style.css">
+<title>coopad/box</title>
+<style>
+  #box-app {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    color: var(--fg);
+    overflow: hidden;
+  }
+  .box-pane {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  #box-top {
+    flex: 0 0 var(--box-top-pct, 50%);
+  }
+  #box-bottom {
+    flex: 1 1 0;
+  }
+  .box-resize-handle {
+    position: relative;
+    height: 9px;
+    margin: -4px 0;
+    flex-shrink: 0;
+    cursor: row-resize;
+    touch-action: none;
+    z-index: 10;
+  }
+  .box-resize-handle::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 4px;
+    height: 1px;
+    background: var(--pill-border);
+  }
+  .box-resize-handle::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 3px;
+    height: 3px;
+    background: transparent;
+    transition: background 0.14s ease;
+  }
+  .box-resize-handle:hover::after,
+  .box-resize-handle.active::after {
+    background: var(--accent);
+  }
+  body.box-resizing,
+  body.box-resizing * {
+    cursor: row-resize !important;
+    user-select: none !important;
+  }
+  .box-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--pill-border);
+    flex-shrink: 0;
+  }
+  .box-seg {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 999px;
+    background: var(--pill-bg);
+    border: 1px solid var(--pill-border);
+    flex-shrink: 0;
+  }
+  .box-seg-btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 4px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .box-seg-btn.active {
+    background: var(--bg);
+    color: var(--link);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+  .box-btn {
+    appearance: none;
+    border: 1px solid var(--pill-border);
+    background: var(--pill-bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .box-btn:hover {
+      background: var(--hover);
+    }
+  }
+  #box-add-url {
+    width: 100%;
+    padding: 7px 9px;
+    border-radius: 8px;
+    border: 1px solid var(--pill-border);
+    background: var(--bg);
+    color: var(--fg);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    outline: 0;
+  }
+  #box-add-url:focus {
+    border-color: var(--accent);
+  }
+  #box-pile-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 14px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .box-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .box-item:hover {
+      background: var(--hover);
+    }
+  }
+  .box-item.dragging {
+    opacity: 0.45;
+  }
+  .box-item.drop-before::before,
+  .box-item.drop-after::after {
+    content: "";
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    height: 2px;
+    background: var(--link);
+    border-radius: 2px;
+    pointer-events: none;
+  }
+  .box-item.drop-before::before { top: -2px; }
+  .box-item.drop-after::after { bottom: -2px; }
+  .box-item-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .box-item-link {
+    color: var(--fg);
+    text-decoration: none;
+    font-size: 13.5px;
+    padding: 4px 6px;
+    border-radius: 6px;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .box-item-link.untitled {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .box-item-link:hover {
+      color: var(--link);
+      text-decoration: underline;
+    }
+  }
+  .box-inline-input {
+    flex: 1 1 180px;
+    min-width: 120px;
+    max-width: 360px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--accent);
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 13px;
+    outline: 0;
+  }
+  .box-item-tags {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .box-mini-tag {
+    appearance: none;
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+    background: var(--remote-bg);
+    color: var(--remote-fg);
+    font: inherit;
+    font-size: 11.5px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    cursor: pointer;
+    line-height: 1.4;
+  }
+  .box-mini-tag.selected {
+    background: var(--link);
+    border-color: var(--link);
+    color: #fff;
+  }
+  .box-inline-tag-btn {
+    opacity: 0;
+    transition: opacity 0.12s ease;
+  }
+  .box-item:hover .box-inline-tag-btn,
+  .box-item:focus-within .box-inline-tag-btn {
+    opacity: 1;
+  }
+  @media (hover: none) and (pointer: coarse) {
+    .box-inline-tag-btn {
+      opacity: 1;
+    }
+  }
+  .box-item-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    opacity: 0;
+    transition: opacity 0.12s ease;
+    flex-shrink: 0;
+  }
+  .box-item:hover .box-item-actions,
+  .box-item:focus-within .box-item-actions {
+    opacity: 1;
+  }
+  @media (hover: none) and (pointer: coarse) {
+    .box-item-actions {
+      opacity: 1;
+    }
+  }
+  .box-bottom-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 16px 4px;
+    flex-shrink: 0;
+  }
+  .box-bottom-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  #box-filter-summary {
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  #box-clear-tags {
+    margin-left: auto;
+  }
+  #box-clear-tags[hidden] {
+    display: none;
+  }
+  #box-tags-area {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 16px 84px;
+    display: flex;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    gap: 8px;
+  }
+  .box-tag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--pill-border);
+    background: var(--pill-bg);
+    color: var(--fg);
+    font-size: 13px;
+    transition: border-color 0.12s ease, background 0.12s ease;
+  }
+  .box-tag-chip.selected {
+    border-color: var(--link);
+    background: var(--remote-bg);
+    color: var(--link);
+  }
+  .box-tag-toggle {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 2px;
+  }
+  .box-tag-count {
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    background: color-mix(in srgb, var(--bg) 70%, transparent);
+    padding: 0 6px;
+    border-radius: 999px;
+  }
+  .box-tag-chip.selected .box-tag-count {
+    color: var(--link);
+  }
+  .box-tag-btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .box-tag-btn:hover {
+      background: var(--hover);
+      color: var(--fg);
+    }
+  }
+  .box-tag-rename-input {
+    width: 120px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    border: 1px solid var(--accent);
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 12.5px;
+    outline: 0;
+  }
+  #box-bar {
+    position: fixed;
+    right: 24px;
+    bottom: 20px;
+    z-index: 20;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: var(--pill-bg);
+    border: 1px solid var(--pill-border);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    font-size: 14px;
+    color: var(--muted);
+    user-select: none;
+  }
+  body.box-read-only .ro-wrap {
+    display: inline-flex;
+  }
+  body.box-read-only #new-pile-btn,
+  body.box-read-only #add-pile-toggle,
+  body.box-read-only #box-add-form,
+  body.box-read-only #lock-btn {
+    display: none;
+  }
+  @media (max-width: 600px) {
+    .box-head,
+    .box-bottom-head {
+      padding-left: 10px;
+      padding-right: 10px;
+    }
+    #box-pile-list {
+      padding-left: 8px;
+      padding-right: 8px;
+    }
+    #box-tags-area {
+      padding: 12px 12px 76px;
+    }
+    #box-bar {
+      right: 10px;
+      bottom: 14px;
+      gap: 3px;
+      padding: 5px 10px;
+      font-size: 13px;
+    }
+  }
+</style>
+</head>
+<body>
+<div id="banner" role="alert"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<main id="box-app">
+  <section id="box-top" class="box-pane" aria-label="Piles">
+    <div class="box-head">
+      <div class="pile-top-actions" role="toolbar" aria-label="Add piles">
+        <button type="button" class="bar-btn" id="new-pile-btn" title="New pile in box" aria-label="New pile in box"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.6 18.5H3.2A1.2 1.2 0 0 1 2 17.3V2.7A1.2 1.2 0 0 1 3.2 1.5H11l1.7 1.7"/><g transform="translate(8.5 4.2) rotate(16 6.5 8.5)"><path d="M1.2 0h7.6L13 4.2v11.6a1.2 1.2 0 0 1-1.2 1.2H1.2A1.2 1.2 0 0 1 0 15.8V1.2A1.2 1.2 0 0 1 1.2 0z"/><polyline points="8.8 0 8.8 4.2 13 4.2"/><line x1="6.5" y1="8.7" x2="6.5" y2="13.3"/><line x1="4.2" y1="11" x2="8.8" y2="11"/></g></svg></button>
+        <button type="button" class="bar-btn" id="add-pile-toggle" title="Add existing pile URL" aria-label="Add existing pile URL" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></button>
+      </div>
+      <div class="box-seg" role="tablist" aria-label="Pile visibility">
+        <button type="button" class="box-seg-btn active" id="tab-active" role="tab" aria-selected="true">Active (0)</button>
+        <button type="button" class="box-seg-btn" id="tab-archived" role="tab" aria-selected="false">Archived (0)</button>
+      </div>
+    </div>
+    <form id="box-add-form" class="pile-add-form" hidden>
+      <input type="text" id="box-add-url" autocomplete="off" spellcheck="false" placeholder="Paste pile URL..." aria-label="Paste pile URL">
+      <div class="pile-add-row">
+        <button type="submit" class="pile-add-submit">Add</button>
+        <span id="box-add-err" class="pile-add-err" role="alert"></span>
+      </div>
+    </form>
+    <div id="box-pile-list" role="list"></div>
+  </section>
+
+  <div id="box-resize-handle" class="box-resize-handle" role="separator" aria-orientation="horizontal" aria-label="Resize piles and tags panels"></div>
+
+  <section id="box-bottom" class="box-pane" aria-label="Tags">
+    <div class="box-bottom-head">
+      <span class="box-bottom-title">Tags</span>
+      <span id="box-filter-summary"></span>
+      <button type="button" class="box-btn" id="box-clear-tags" hidden>Clear filters</button>
+    </div>
+    <div id="box-tags-area"></div>
+  </section>
+</main>
+
+<div id="box-bar" role="toolbar" aria-label="Box tools" aria-live="polite">
+  <span class="status-wrap" id="status-wrap">
+    <span id="status"></span>
+    <span class="sep">·</span>
+  </span>
+  <span class="ro-wrap" id="ro-wrap">
+    <span>View only</span>
+    <span class="sep">·</span>
+  </span>
+  <span class="peers-wrap" id="peers-wrap" title="1 online" aria-label="1 online"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span id="peers">1</span></span>
+  <span class="sep">·</span>
+  <button type="button" class="bar-btn" id="new-box-btn" title="Open a new empty box" aria-label="Open a new empty box"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h16v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9z"/><path d="M4 10L2 5l7-2 3 7"/><path d="M20 10l2-5-7-2-3 7"/><line x1="12" y1="13" x2="12" y2="18"/><line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/></svg></button>
+  <button type="button" class="bar-btn" id="lock-btn" title="Lock box with passphrase" aria-label="Lock box with passphrase" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg></button>
+  <span class="bar-tool-wrap" id="copy-wrap">
+    <button type="button" class="bar-btn" id="share-btn" title="Copy box share link" aria-label="Copy box share link" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg></button>
+    <div class="bar-popover" role="menu" aria-label="Share box access">
+      <button type="button" class="bar-pop-btn" id="copy-edit-btn" role="menuitem">Edit</button>
+      <button type="button" class="bar-pop-btn" id="copy-view-btn" role="menuitem">View</button>
+    </div>
+  </span>
+  <button type="button" class="bar-btn" id="theme-btn" title="Toggle theme" aria-label="Toggle theme"></button>
+  <button type="button" class="bar-btn" id="about-btn" title="About" aria-label="About">?</button>
+</div>
+
+<dialog id="lock-dialog" aria-labelledby="lock-title">
+  <div class="dlg-inner">
+    <div class="dlg-head">
+      <h2 id="lock-title">Lock box</h2>
+      <button type="button" class="dlg-close" id="lock-close" aria-label="Close">&times;</button>
+    </div>
+    <p id="lock-desc"></p>
+    <form id="lock-form" novalidate>
+      <div class="lock-field" id="lock-pass-wrap">
+        <label for="lock-pass" id="lock-pass-label">Passphrase</label>
+        <div class="lock-input-row">
+          <input type="password" id="lock-pass" autocomplete="off" spellcheck="false" placeholder="Enter at least 20 characters">
+          <button type="button" class="bar-btn lock-eye" id="lock-eye" title="Show passphrase" aria-label="Show passphrase" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+        </div>
+        <div class="lock-hint" id="lock-count"></div>
+      </div>
+      <div class="lock-field" id="lock-confirm-wrap">
+        <label for="lock-confirm">Confirm passphrase</label>
+        <input type="password" id="lock-confirm" autocomplete="off" spellcheck="false" placeholder="Re-enter passphrase">
+      </div>
+      <p class="lock-err" id="lock-err" role="alert"></p>
+      <div class="lock-actions" id="lock-actions-set">
+        <button type="button" class="dlg-btn" id="lock-cancel-btn">Cancel</button>
+        <button type="submit" class="dlg-btn primary" id="lock-submit-btn">Lock box</button>
+      </div>
+      <div class="lock-actions" id="lock-actions-unlock" hidden>
+        <button type="submit" class="dlg-btn primary" id="lock-unlock-btn">Unlock</button>
+      </div>
+      <div class="lock-actions" id="lock-actions-manage" hidden>
+        <button type="button" class="dlg-btn" id="lock-manage-cancel-btn">Cancel</button>
+        <button type="button" class="dlg-btn danger" id="lock-remove-btn">Remove passphrase</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+
+<dialog id="box-remove-dialog" aria-labelledby="box-remove-title">
+  <div class="dlg-inner">
+    <div class="dlg-head">
+      <h2 id="box-remove-title">Remove pile from box</h2>
+      <button type="button" class="dlg-close" id="box-remove-close" aria-label="Close">&times;</button>
+    </div>
+    <p id="box-remove-desc">The pile itself won't be deleted, but removing it from this box cannot be undone.</p>
+    <div class="lock-actions">
+      <button type="button" class="dlg-btn" id="box-remove-cancel-btn">Cancel</button>
+      <button type="button" class="dlg-btn danger hold-btn" id="box-remove-confirm-btn"><span>Hold to remove</span></button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="about-dialog" aria-labelledby="about-title">
+  <div class="dlg-inner">
+    <div class="dlg-head">
+      <h2 id="about-title"><img class="dlg-logo" src="/favicon.svg" alt="" width="22" height="22">coopad</h2>
+      <button type="button" class="dlg-close" id="about-close" aria-label="Close">&times;</button>
+    </div>
+    <p>Open the page to generate a unique <span class="brand-pad">pad</span> and share the URL to write and draw together instantly.</p>
+    <p>Open a <a href="/pile" target="_blank" rel="noopener">Pile &nearr;</a> to group pad links in a shared drawer, or a <a href="/box" target="_blank" rel="noopener">Box &nearr;</a> to organize piles with tags and archive.</p>
+    <p><strong>All data is stored encrypted and backed up in Europe (zero-knowledge) and can only be read with this URL. If you lose the full URL, data cannot be recovered.</strong></p>
+    <p id="about-dates"></p>
+    <details class="dlg-shortcuts">
+      <summary>Keyboard shortcuts</summary>
+      <table class="shortcuts">
+        <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save pad as .txt</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>P</kbd></td><td>Save pad as .png</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>S</kbd></td><td>Copy pad share link</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>N</kbd></td><td>Open a new blank pad</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>A</kbd></td><td>Toggle text diagram tools</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>D</kbd></td><td>Toggle drawing tools</td></tr>
+        <tr><td><kbd>Shift</kbd>+Drag</td><td>Move drawn line</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>Arrows</kbd></td><td>Column / area selection (or <kbd>Alt</kbd>+Drag)</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>&uarr;</kbd> / <kbd>&darr;</kbd></td><td>Move current or selected line(s)</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></td><td>Duplicate line or selection</td></tr>
+      </table>
+    </details>
+    <div class="dlg-foot">
+      <a href="https://github.com/jokkeheikkila/coopad" target="_blank" rel="noopener noreferrer">GitHub &nearr;</a>
+    </div>
+  </div>
+</dialog>
+
+<script defer src="/box.js"></script>
+</body>
+</html>

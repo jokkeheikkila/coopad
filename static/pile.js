@@ -10,8 +10,8 @@
   const DEBOUNCE_MS = 120;
   const DESKTOP_BP = 768;
   const MAX_PAD_TITLE_LEN = 50;
-  const DEFAULT_DRAWER_W = 280;
-  const MIN_DRAWER_W = 220;
+  const DEFAULT_DRAWER_W = 290;
+  const MIN_DRAWER_W = 260;
   const MAX_DRAWER_W = 700;
   const DRAWER_W_KEY = "coopad_pile_w";
   const MIN_PASSPHRASE_LEN = 20;
@@ -562,8 +562,8 @@
     '<form id="pile-add-form" class="pile-add-form" hidden>' +
       '<input type="text" id="pile-add-input" autocomplete="off" spellcheck="false" placeholder="Paste coopad URL..." aria-label="Paste coopad URL">' +
       '<div class="pile-add-row">' +
-        '<span id="pile-add-err" class="pile-add-err" role="alert"></span>' +
         '<button type="submit" class="pile-add-submit">Add</button>' +
+        '<span id="pile-add-err" class="pile-add-err" role="alert"></span>' +
       '</div>' +
     '</form>' +
     '<div id="pile-list" class="pile-list" role="list"></div>' +
@@ -1405,7 +1405,7 @@
     refreshPileJson();
     schedulePileSave(true);
     setAddFormOpen(false);
-    if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(false);
+    editingPadId = id;
     await selectPad(id);
   });
 
@@ -1993,6 +1993,7 @@
     pileId = pathId;
     document.body.classList.toggle("pile-read-only", pileReadOnly);
     if (pileRoBadgeEl) pileRoBadgeEl.hidden = !pileReadOnly;
+    if (window.innerWidth >= DESKTOP_BP) applyDrawerWidth(drawerPreferredW, false);
     updatePileLockBtn();
     updatePileMobileShareMenu();
     updatePileMobileTheme();

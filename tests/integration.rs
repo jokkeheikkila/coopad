@@ -1256,5 +1256,137 @@ async fn write_token_enforces_read_only_on_pads_and_piles() {
     let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
 }
 
+#[tokio::test]
+async fn box_routing_session_isolation_and_ws_relay() {
+    let (addr, state, db_path) = spawn_server(256 * 1024, 32).await;
+    let box_id = "BoxTestRoom1234567890";
+
+    // Regular `/` and `/pile` must NOT include box.js or box-favicon.svg.
+    let home_req = format!(
+        "GET / HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
+    );
+    let home_resp = raw_http(addr, &home_req).await;
+    let (_, home_body) = split_http_response(&home_resp);
+    assert!(!home_body.contains("/box.js"));
+    assert!(!home_body.contains("/box-favicon.svg"));
+
+    let pile_req = format!(
+        "GET /pile HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
+    );
+    let pile_resp = raw_http(addr, &pile_req).await;
+    let (_, pile_body) = split_http_response(&pile_resp);
+    assert!(!pile_body.contains("/box.js"));
+
+    // `/box` serves dedicated lightweight box.html with title `coopad/box` and zero pad/pile JS.
+    let box_idx_req = format!(
+        "GET /box HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
+    );
+    let box_idx_resp = raw_http(addr, &box_idx_req).await;
+    let (box_idx_headers, box_idx_body) = split_http_response(&box_idx_resp);
+    assert!(box_idx_headers.starts_with("HTTP/1.1 200"));
+    assert!(box_idx_body.contains("/box.js"));
+    assert!(box_idx_body.contains("/box-favicon.svg"));
+    assert!(box_idx_body.contains("<title>coopad/box</title>"));
+    assert!(!box_idx_body.contains("/app.js"));
+    assert!(!box_idx_body.contains("/pile.js"));
+
+    let fav_req = format!(
+        "GET /box-favicon.svg HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: {BROWSER_UA}\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n\r\n"
+    );
+    let fav_resp = raw_http(addr, &fav_req).await;
+    let (fav_headers, fav_body) = split_http_response(&fav_resp);
+    assert!(fav_headers.starts_with("HTTP/1.1 200"));
+    assert!(fav_body.contains("<svg"));
+
+    // Invalid box ID returns 404.
+    let bad_req = format!(
+        "GET /box/short HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
+    );
+    let bad_resp = raw_http(addr, &bad_req).await;
+    assert!(bad_resp.starts_with("HTTP/1.1 404"));
+
+    // `/box/{box_id}` omits `<title>` and OG title/site_name for privacy and sets nav cookie.
+    let nav_req = format!(
+        "GET /box/{box_id} HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
+    );
+    let nav_resp = raw_http(addr, &nav_req).await;
+    let (nav_headers, nav_body) = split_http_response(&nav_resp);
+    assert!(nav_headers.starts_with("HTTP/1.1 200"));
+    assert!(nav_body.contains("/box.js"));
+    assert!(!nav_body.contains("<title>"));
+    assert!(!nav_body.contains("og:title"));
+    let cookie = parse_nav_cookie(nav_headers);
+
+    // Mint box session ticket.
+    let sess_req = format!(
+        "POST /box/session/{box_id} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nUser-Agent: {BROWSER_UA}\r\nCookie: {cookie}\r\nX-Coopad-Client: 1\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let sess_resp = raw_http(addr, &sess_req).await;
+    let (sess_headers, sess_body) = split_http_response(&sess_resp);
+    assert!(sess_headers.starts_with("HTTP/1.1 200"));
+    let box_ticket = sess_body.trim().to_string();
+
+    // Box ticket must NOT work on `/ws/{box_id}` or `/pile/ws/{box_id}`.
+    for bad_path in [format!("/ws/{box_id}"), format!("/pile/ws/{box_id}")] {
+        let bad_ws_url = format!("ws://{addr}{bad_path}?t={box_ticket}");
+        let mut bad_ws_req = bad_ws_url.into_client_request().unwrap();
+        bad_ws_req.headers_mut().insert("User-Agent", BROWSER_UA.parse().unwrap());
+        bad_ws_req.headers_mut().insert("Origin", format!("http://{addr}").parse().unwrap());
+        bad_ws_req.headers_mut().insert("Cookie", cookie.parse().unwrap());
+        let err = tokio_tungstenite::connect_async(bad_ws_req).await.unwrap_err();
+        assert!(format!("{err:?}").contains("403"));
+    }
+
+    // Connect two clients to `/box/ws/{box_id}` and verify live relay + `boxes` table persistence.
+    let connect_box_ws = |ticket: String, cookie: String| async move {
+        let ws_url = format!("ws://{addr}/box/ws/{box_id}?t={ticket}");
+        let mut req = ws_url.into_client_request().unwrap();
+        req.headers_mut().insert("User-Agent", BROWSER_UA.parse().unwrap());
+        req.headers_mut().insert("Origin", format!("http://{addr}").parse().unwrap());
+        req.headers_mut().insert("Cookie", cookie.parse().unwrap());
+        tokio_tungstenite::connect_async(req).await.expect("connect box ws")
+    };
+
+    let (mut ws_a, _) = connect_box_ws(box_ticket.clone(), cookie.clone()).await;
+    let init_a = recv_bin(&mut ws_a).await;
+    assert_eq!(init_a[0], MSG_STATE);
+    assert_eq!(u64::from_be_bytes(init_a[1..9].try_into().unwrap()), 0);
+
+    let (mut ws_b, _) = connect_box_ws(box_ticket, cookie).await;
+    let _ = recv_bin(&mut ws_a).await; // PEERS
+    let init_b = recv_bin(&mut ws_b).await;
+    assert_eq!(init_b[0], MSG_STATE);
+
+    let payload = vec![0x55u8; 72];
+    ws_a.send(Message::Binary(make_save_frame(0, &payload).into()))
+        .await
+        .unwrap();
+    let ack = recv_bin(&mut ws_a).await;
+    assert_eq!(ack[0], MSG_ACK);
+    let relay_b = recv_bin(&mut ws_b).await;
+    assert_eq!(relay_b[0], MSG_STATE);
+    assert_eq!(&relay_b[29..], payload.as_slice());
+
+    let _ = ws_a.close(None).await;
+    let _ = ws_b.close(None).await;
+
+    // Must be stored in `boxes` table, NOT `pads` or `piles`.
+    assert!(state.db.load_pad(box_id.to_string()).await.unwrap().is_none());
+    assert!(state.db.load_pile(box_id.to_string()).await.unwrap().is_none());
+    let rec = state.db.load_box(box_id.to_string()).await.unwrap().expect("box persisted");
+    assert_eq!(rec.version, 1);
+    assert_eq!(rec.ciphertext, payload);
+
+    let stats = database_stats(&db_path).expect("stats with box");
+    assert_eq!(stats.pad_count, 0);
+    assert_eq!(stats.pile_count, 0);
+    assert_eq!(stats.box_count, 1);
+    assert_eq!(stats.box_total_ciphertext_bytes, 72);
+
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+}
+
 
 

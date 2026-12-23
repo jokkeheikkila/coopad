@@ -47,6 +47,11 @@ async fn main() {
             stats.pile_count,
             format_bytes(stats.pile_total_ciphertext_bytes)
         );
+        println!(
+            "  Boxes:         {} ({})",
+            stats.box_count,
+            format_bytes(stats.box_total_ciphertext_bytes)
+        );
         println!("  Total data:    {}", format_bytes(stats.total_ciphertext_bytes));
         println!("  Average pad:   {}", format_bytes(stats.avg_ciphertext_bytes));
         println!("  Smallest pad:  {}", format_bytes(stats.min_ciphertext_bytes));

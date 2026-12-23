@@ -534,8 +534,8 @@ html, body {
 #bar {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 14px;
+  gap: 4px;
+  padding: 6px 12px;
   border-radius: 999px;
   background: var(--pill-bg);
   border: 1px solid var(--pill-border);
@@ -580,7 +580,7 @@ body.pile-no-pad #draw-svg .diag-stroke {
   gap: 5px;
 }
 .sep { opacity: 0.35; }
-#peers-wrap + .sep { margin: 0 -8px 0 -2px; }
+#peers-wrap + .sep { margin: 0 3px; }
 .bar-btn {
   appearance: none;
   border: 0;
@@ -1069,11 +1069,11 @@ dialog a:hover { text-decoration: underline; }
     padding: 4px 8px;
   }
   #bar {
-    gap: 8px;
-    padding: 6px 10px;
+    gap: 3px;
+    padding: 5px 10px;
     font-size: 13px;
   }
-  #peers-wrap + .sep { margin: 0 -6px 0 -2px; }
+  #peers-wrap + .sep { margin: 0 2px; }
   .diag-btn {
     padding: 5px 6px;
   }
@@ -1081,7 +1081,7 @@ dialog a:hover { text-decoration: underline; }
 
 /* Pile right-side drawer & pill UI */
 :root {
-  --pile-drawer-w: 280px;
+  --pile-drawer-w: 290px;
 }
 body.pile-mode #new-btn,
 body.pile-mode #m-new-btn {
@@ -1168,7 +1168,8 @@ body.pile-resizing {
 @media (min-width: 768px) {
   body.pile-mode #theme-btn,
   body.pile-mode #about-btn,
-  body.pile-no-pad #bar {
+  body.pile-no-pad #bar,
+  body.pile-read-only:not(.pile-no-pad) #bar .ro-wrap {
     display: none;
   }
   body.pile-mode #stage {
@@ -1270,7 +1271,7 @@ body.pile-resizing {
 .pile-add-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
 }
 .pile-add-err {
@@ -1456,8 +1457,8 @@ body.pile-resizing {
   z-index: 5;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 14px;
+  gap: 4px;
+  padding: 6px 12px;
   border-radius: 999px;
   background: var(--pill-bg);
   border: 1px solid var(--pill-border);
@@ -1471,8 +1472,8 @@ body.pile-resizing {
   #pile-bar {
     right: 10px;
     bottom: 14px;
-    gap: 6px;
-    padding: 6px 10px;
+    gap: 3px;
+    padding: 5px 10px;
     font-size: 13px;
   }
 }

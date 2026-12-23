@@ -6,9 +6,10 @@ Open the page to start a fresh note, then share the URL to write and sketch toge
 
 ## Features
 
-- **Private by design:** Your notes, drawings, and piles are encrypted right in your browser before they ever leave your device. The encryption key lives in the `#` part of the URL, which browsers never send to the server—so the server only stores unreadable encrypted data. Share either **Edit** or read-only **View** links, and optionally lock pads or piles with a passphrase (PBKDF2-SHA-256 + nested AES-256-GCM). *(If you lose the full URL, data cannot be recovered.)*
+- **Private by design:** Your notes, drawings, piles, and boxes are encrypted right in your browser before they ever leave your device. The encryption key lives in the `#` part of the URL, which browsers never send to the server—so the server only stores unreadable encrypted data. Share either **Edit** or read-only **View** links, and optionally lock pads, piles, or boxes with a passphrase (PBKDF2-SHA-256 + nested AES-256-GCM). *(If you lose the full URL, data cannot be recovered.)*
 - **Real-time collaboration:** Changes sync live across everyone viewing the same link, with automatic conflict merging and a gentle highlight showing text that others just added.
 - **Piles (`/pile`):** Group new or existing pad links in a shared, end-to-end encrypted side drawer—complete with live sync, inline renaming, drag-to-reorder, passphrase locking, and full-screen mobile switching.
+- **Boxes (`/box`):** Organize new or existing pile links in a shared, end-to-end encrypted container (Pad → Pile → Box) with a resizable split view, Active/Archived tabs, multi-select tag filtering, inline renaming, drag-to-reorder, read-only View sharing, and passphrase locking.
 - **Distraction-free notepad:** Full-page editor with warm light and dark themes, a dedicated **Writing mode (`T`)** pill, column/area selection, line move/duplicate shortcuts, and `.txt` / `.png` export.
 - **Text diagrams (`Alt+A`):** Draw classic ASCII boxes (`+--+`), straight and L-shaped lines or arrows (`--->`) with automatic junction merging and non-destructive text shifting, and select & move rectangular text areas directly in the pad—sharing native browser undo/redo with regular typing.
 - **Freehand drawing overlay (`Alt+D`):** Sketch freehand lines directly over your notes in four colors, move strokes with `Shift`+Drag, erase by clicking or dragging across them, and undo strokes independently.
@@ -72,7 +73,7 @@ node tests/frontend_tests.mjs
    ```bash
    docker exec coopad /coopad --backup /data/coopad.db /data/snapshot.db
    ```
-6. To inspect aggregate database stats (pad and pile counts, average/max size, activity, disk usage):
+6. To inspect aggregate database stats (pad, pile, and box counts, average/max size, activity, disk usage):
    ```bash
    docker exec coopad /coopad --stats
    ```

@@ -6,12 +6,14 @@ const asciiJs = fs.readFileSync(new URL("../static/ascii.js", import.meta.url), 
 const diagramsJs = fs.readFileSync(new URL("../static/diagrams.js", import.meta.url), "utf8");
 const appJs = fs.readFileSync(new URL("../static/app.js", import.meta.url), "utf8");
 const pileJs = fs.readFileSync(new URL("../static/pile.js", import.meta.url), "utf8");
+const boxJs = fs.readFileSync(new URL("../static/box.js", import.meta.url), "utf8");
 
 // Verify overall syntax of all frontend modules first.
 new Function(asciiJs);
 new Function(diagramsJs);
 new Function(appJs);
 new Function(pileJs);
+new Function(boxJs);
 
 // Load CoopadAscii and CoopadDiagrams directly from static/ascii.js & static/diagrams.js.
 const stubWindow = {};
@@ -1426,6 +1428,186 @@ async function makeKey() {
     assert.equal(textBtn.classList.contains("active"), true);
     assert.equal(textBtn.getAttribute("aria-pressed"), "true");
     assert.equal(editorFocused, true);
+  }
+}
+
+// Box URL parsing, E2EE (`box|<id>` & `box-lock|<id>`), 3-way merge, reordering, and tag management.
+{
+  const boxScope = {};
+  new Function("globalThis", "crypto", boxJs)(boxScope, webcrypto);
+  const box = boxScope.CoopadBox;
+  assert.ok(box);
+
+  const keyBytesA = new Uint8Array(32).fill(3);
+  const keyBytesB = new Uint8Array(32).fill(4);
+  const keyA = "e." + helpers.toB64Url(keyBytesA);
+  const keyB = "r." + helpers.toB64Url(keyBytesB);
+  const legacyKey = helpers.toB64Url(keyBytesA);
+
+  assert.deepEqual(
+    box.parsePileUrl(`https://coopad.net/pile/PileOne123456789#${keyA}`),
+    { id: "PileOne123456789", k: keyA }
+  );
+  assert.deepEqual(
+    box.parsePileUrl(`/pile/PileTwo123456789#${keyB}`),
+    { id: "PileTwo123456789", k: keyB }
+  );
+  assert.deepEqual(
+    box.parsePileUrl(`pile/PileThr123456789#${legacyKey}`),
+    { id: "PileThr123456789", k: legacyKey }
+  );
+  // Reject non-pile paths, missing key, or invalid IDs.
+  assert.equal(box.parsePileUrl(`https://coopad.net/PadOne1234567890#${keyA}`), null);
+  assert.equal(box.parsePileUrl("https://coopad.net/pile/PileOne123456789"), null);
+  assert.equal(box.parsePileUrl("/pile/short#" + keyA), null);
+  assert.equal(box.parsePileUrl("/pile/PileOne123456789#notakey"), null);
+
+  // Sanitization: name capped at 50 chars, tags deduplicated case-insensitively.
+  const san = box.sanitizeBox({
+    piles: [
+      {
+        id: "PileOne123456789",
+        k: keyA,
+        n: "  " + "x".repeat(80),
+        tags: ["Work", "work", "  2026  ", ""],
+        a: false,
+      },
+      { id: "PileOne123456789", k: keyB, n: "Duplicate", tags: [], a: true },
+    ],
+  });
+  assert.equal(san.piles.length, 1);
+  assert.equal(san.piles[0].n.length, 50);
+  assert.deepEqual(san.piles[0].tags, ["Work", "2026"]);
+
+  // E2EE round-trip & AAD/key verification.
+  const boxKey = await makeKey();
+  const sampleBox = {
+    piles: [
+      { id: "PileOne123456789", k: keyA, n: "Alpha", tags: ["work", "active"], a: false },
+      { id: "PileTwo123456789", k: keyB, n: "Beta", tags: ["archive"], a: true },
+    ],
+  };
+  const ct = await box.encryptBoxPayload(sampleBox, boxKey, "BoxId12345678901");
+  const decBox = await box.decryptBoxPayload(ct, boxKey, "BoxId12345678901");
+  assert.equal(decBox.locked, false);
+  assert.deepEqual(decBox.box, sampleBox);
+
+  const wrongBoxKey = await makeKey();
+  await assert.rejects(() => box.decryptBoxPayload(ct, boxKey, "OtherBox12345678"));
+  await assert.rejects(() => box.decryptBoxPayload(ct, wrongBoxKey, "BoxId12345678901"));
+
+  // Passphrase-locked box (`box-lock|<id>` AAD).
+  const salt = new Uint8Array(16);
+  webcrypto.getRandomValues(salt);
+  const saltB64 = helpers.toB64Url(salt);
+  const pass = "correct horse battery staple box!!";
+  const passKey = await box.derivePassphraseKey(pass, salt, 100000);
+  const lockObj = { key: passKey, saltB64, iter: 100000 };
+  const lockedCt = await box.encryptBoxPayload(sampleBox, boxKey, "BoxId12345678901", lockObj);
+
+  const lockedDec = await box.decryptBoxPayload(lockedCt, boxKey, "BoxId12345678901");
+  assert.equal(lockedDec.locked, true);
+  assert.equal(lockedDec.box.piles.length, 0);
+
+  const unlocked = await box.decryptLockedBox(lockedDec.lockMeta, pass, "BoxId12345678901");
+  assert.deepEqual(unlocked.box, sampleBox);
+
+  await assert.rejects(() => box.decryptLockedBox(lockedDec.lockMeta, "wrong passphrase for box!!", "BoxId12345678901"));
+  await assert.rejects(() => box.decryptLockedBox(lockedDec.lockMeta, pass, "OtherBox12345678"));
+
+  // 3-way conflict merge: local add/rename/tag-edit/delete + remote add/archive/tag-add.
+  const base = {
+    piles: [
+      { id: "PileOne123456789", k: keyA, n: "One", tags: ["work", "old"], a: false },
+      { id: "PileTwo123456789", k: keyB, n: "Two", tags: ["shared"], a: false },
+    ],
+  };
+  const local = {
+    piles: [
+      { id: "PileNew123456789", k: keyA, n: "Local New", tags: ["fresh"], a: false },
+      { id: "PileOne123456789", k: keyA, n: "One Renamed", tags: ["work", "localtag"], a: false },
+    ],
+  };
+  const remote = {
+    piles: [
+      { id: "PileOne123456789", k: keyA, n: "One", tags: ["work", "old", "remotetag"], a: true },
+      { id: "PileTwo123456789", k: keyB, n: "Two", tags: ["shared"], a: false },
+      { id: "PileRem123456789", k: keyB, n: "Remote New", tags: [], a: false },
+    ],
+  };
+  const merged = box.mergeBoxThreeWay(base, local, remote);
+  assert.deepEqual(merged.piles, [
+    { id: "PileNew123456789", k: keyA, n: "Local New", tags: ["fresh"], a: false },
+    { id: "PileOne123456789", k: keyA, n: "One Renamed", tags: ["work", "remotetag", "localtag"], a: true },
+    { id: "PileRem123456789", k: keyB, n: "Remote New", tags: [], a: false },
+  ]);
+
+  // Tag rename & delete across whole box.
+  const renamed = box.renameTagInBox(sampleBox, "work", "projects");
+  assert.deepEqual(renamed.piles[0].tags, ["projects", "active"]);
+  const deleted = box.deleteTagFromBox(renamed, "active");
+  assert.deepEqual(deleted.piles[0].tags, ["projects"]);
+
+  // Two-box encryption for read-only box links: view-only box exposes only `r.` pile keys & drops legacy piles.
+  const boxSeedRaw = new Uint8Array(32);
+  webcrypto.getRandomValues(boxSeedRaw);
+  const boxEditUrlKey = "e." + helpers.toB64Url(boxSeedRaw);
+  const boxEditDerived = await box.deriveBoxKeys(boxEditUrlKey);
+  assert.equal(boxEditDerived.readOnly, false);
+  assert.equal(boxEditDerived.canShareReadOnly, true);
+  assert.equal(boxEditDerived.writeToken.length, 32);
+
+  const boxRoUrlKey = "r." + boxEditDerived.readKeyB64;
+  const boxRoDerived = await box.deriveBoxKeys(boxRoUrlKey);
+  assert.equal(boxRoDerived.readOnly, true);
+  assert.equal(boxRoDerived.canShareReadOnly, false);
+  assert.equal(boxRoDerived.editKey, null);
+  assert.equal(boxRoDerived.writeToken, null);
+
+  // Derived pile read-only key must match CoopadPile's readKeyB64!
+  const pileScope2 = {};
+  new Function("globalThis", "crypto", pileJs)(pileScope2, webcrypto);
+  const pileDerivedForCheck = await pileScope2.CoopadPile.derivePileKeys(keyA);
+  const derivedPileRoKey = await box.derivePileReadKeyB64(keyA);
+  assert.equal(derivedPileRoKey, "r." + pileDerivedForCheck.readKeyB64);
+
+  const v2Box = {
+    piles: [
+      { id: "PileOne123456789", k: keyA, n: "Editable pile", tags: ["work"], a: false },
+      { id: "PileTwo123456789", k: keyB, n: "Already RO pile", tags: [], a: true },
+      { id: "PileThr123456789", k: legacyKey, n: "Legacy pile", tags: ["old"], a: false },
+    ],
+  };
+  const v2BoxCt = await box.encryptBoxPayload(
+    v2Box,
+    boxEditDerived.readKey,
+    "BoxV2Id123456789",
+    null,
+    boxEditDerived.editKey
+  );
+
+  // Editor recovers all 3 piles with original edit/legacy keys intact.
+  const editorBoxDec = await box.decryptBoxPayload(
+    v2BoxCt,
+    boxEditDerived.readKey,
+    "BoxV2Id123456789",
+    boxEditDerived.editKey
+  );
+  assert.deepEqual(editorBoxDec.box, v2Box);
+
+  // Read-only viewer gets only `r.` pile keys and legacy pile is dropped.
+  const roBoxDec = await box.decryptBoxPayload(
+    v2BoxCt,
+    boxRoDerived.readKey,
+    "BoxV2Id123456789",
+    boxRoDerived.editKey
+  );
+  assert.deepEqual(roBoxDec.box.piles, [
+    { id: "PileOne123456789", k: derivedPileRoKey, n: "Editable pile", tags: ["work"], a: false },
+    { id: "PileTwo123456789", k: keyB, n: "Already RO pile", tags: [], a: true },
+  ]);
+  for (const p of roBoxDec.box.piles) {
+    assert.ok(p.k.startsWith("r."), "read-only box must only expose r. pile keys");
   }
 }
 
