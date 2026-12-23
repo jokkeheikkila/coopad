@@ -291,6 +291,8 @@
       }
     }
     function saveDrawTool(tool) {
+      if (ASCII_TOOLS.has(tool)) lastAsciiTool = tool;
+      else if (SVG_TOOLS.has(tool)) lastSvgTool = tool;
       try { localStorage.setItem(DRAW_TOOL_KEY, tool || ""); } catch (_) {}
     }
     function loadDrawColor() {
@@ -316,6 +318,8 @@
     }
 
     const savedTool = loadDrawTool();
+    let lastAsciiTool = ASCII_TOOLS.has(savedTool) ? savedTool : "ascii-box";
+    let lastSvgTool = SVG_TOOLS.has(savedTool) ? savedTool : "pen";
     let asciiOpen = loadAsciiOpen();
     let drawOpen = loadDrawOpen();
     if (asciiOpen) {
@@ -1206,7 +1210,7 @@
         drawOpen = true;
         saveDrawOpen(true);
         if (!SVG_TOOLS.has(drawTool)) {
-          drawTool = "pen";
+          drawTool = lastSvgTool;
         }
         saveDrawTool(drawTool);
         editor.blur();
@@ -1229,7 +1233,7 @@
         asciiOpen = true;
         saveAsciiOpen(true);
         if (!ASCII_TOOLS.has(drawTool)) {
-          drawTool = "ascii-box";
+          drawTool = lastAsciiTool;
         }
         saveDrawTool(drawTool);
         editor.blur();

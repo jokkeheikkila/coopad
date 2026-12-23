@@ -269,6 +269,7 @@ html, body {
   max-width: 100%;
 }
 #mode-dock {
+  position: relative;
   display: inline-flex;
   flex-direction: row;
   align-items: center;
@@ -286,9 +287,20 @@ html, body {
   max-width: 100%;
 }
 #draw-bar, #ascii-bar {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
   display: none;
   align-items: center;
   gap: 4px;
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  border: 1px solid var(--pill-border);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  white-space: nowrap;
+  z-index: 12;
 }
 #draw-bar.open,
 #ascii-bar.open {
@@ -300,13 +312,7 @@ html, body {
   gap: 4px;
 }
 #mode-dock .sep {
-  display: inline-block;
-  width: 1px;
-  height: 18px;
-  background: var(--pill-border);
-  opacity: 1;
-  font-size: 0;
-  margin: 0 2px;
+  display: none;
 }
 #mode-switcher {
   display: inline-flex;
@@ -574,6 +580,7 @@ body.pile-no-pad #draw-svg .diag-stroke {
   gap: 5px;
 }
 .sep { opacity: 0.35; }
+#peers-wrap + .sep { margin: 0 -8px 0 -2px; }
 .bar-btn {
   appearance: none;
   border: 0;
@@ -1050,6 +1057,9 @@ dialog a:hover { text-decoration: underline; }
     padding: 4px 6px;
     font-size: 13px;
   }
+  #draw-bar, #ascii-bar {
+    padding: 4px 6px;
+  }
   #draw-tools, #ascii-tools {
     gap: 2px;
   }
@@ -1063,6 +1073,7 @@ dialog a:hover { text-decoration: underline; }
     padding: 6px 10px;
     font-size: 13px;
   }
+  #peers-wrap + .sep { margin: 0 -6px 0 -2px; }
   .diag-btn {
     padding: 5px 6px;
   }
