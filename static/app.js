@@ -50,7 +50,6 @@
   const peersWrap = document.getElementById("peers-wrap");
   const banner = document.getElementById("banner");
   const toastEl = document.getElementById("toast");
-  const wrapBtn = document.getElementById("wrap-btn");
   const lockBtn = document.getElementById("lock-btn");
   const lockDialog = document.getElementById("lock-dialog");
   const lockTitle = document.getElementById("lock-title");
@@ -179,32 +178,6 @@
     }
   }
   updatePadDates(0, 0);
-
-  const WRAP_KEY = "coopad-wrap";
-  function activeWrap() {
-    try { return localStorage.getItem(WRAP_KEY) !== "off"; } catch (_) { return true; }
-  }
-  function applyWrap(on) {
-    editor.setAttribute("wrap", on ? "soft" : "off");
-    editor.classList.toggle("wrap", on);
-    backdropInner.classList.toggle("wrap", on);
-    wrapBtn.classList.toggle("active", on);
-    wrapBtn.setAttribute("aria-pressed", String(on));
-    const label = on ? "Disable word wrap" : "Enable word wrap";
-    wrapBtn.title = label;
-    wrapBtn.setAttribute("aria-label", label);
-    syncDocSize();
-    renderColSel();
-  }
-  wrapBtn.addEventListener("click", () => {
-    const next = !editor.classList.contains("wrap");
-    if (next && diagramCtrl.isAsciiToolActive()) {
-      diagramCtrl.pauseDrawingForText();
-    }
-    try { localStorage.setItem(WRAP_KEY, next ? "on" : "off"); } catch (_) {}
-    applyWrap(next);
-    wrapBtn.blur();
-  });
 
   const THEME_KEY = "coopad-theme";
   const mediaDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
@@ -1172,14 +1145,6 @@
     onAsciiCancel,
     onUndoAscii,
     onRedoAscii,
-    onEnsureNoWrap: () => {
-      if (!padId || isEditorBlocked()) return;
-      if (editor.classList.contains("wrap")) {
-        try { localStorage.setItem(WRAP_KEY, "off"); } catch (_) {}
-        applyWrap(false);
-        showToast("Word wrap off for text diagrams", asciiBar || drawBar);
-      }
-    },
     getCellFromPoint: (clientX, clientY) => clientPointToCell(clientX, clientY),
     getInitialAreaRect: () => {
       if (!colSel) return null;
@@ -3032,6 +2997,6 @@
     }
   }
 
-  applyWrap(activeWrap());
+  syncDocSize();
   init();
 })();

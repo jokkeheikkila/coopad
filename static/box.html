@@ -511,7 +511,8 @@
   body.box-read-only #new-pile-btn,
   body.box-read-only #add-pile-toggle,
   body.box-read-only #box-add-form,
-  body.box-read-only #lock-btn {
+  body.box-read-only #lock-btn,
+  body.box-read-only #m-lock-btn {
     display: none;
   }
   @media (max-width: 600px) {
@@ -586,17 +587,35 @@
   </span>
   <span class="peers-wrap" id="peers-wrap" title="1 online" aria-label="1 online"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span id="peers">1</span></span>
   <span class="sep">·</span>
-  <button type="button" class="bar-btn" id="new-box-btn" title="Open a new empty box" aria-label="Open a new empty box"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h16v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9z"/><path d="M4 10L2 5l7-2 3 7"/><path d="M20 10l2-5-7-2-3 7"/><line x1="12" y1="13" x2="12" y2="18"/><line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/></svg></button>
-  <button type="button" class="bar-btn" id="lock-btn" title="Lock box with passphrase" aria-label="Lock box with passphrase" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg></button>
-  <span class="bar-tool-wrap" id="copy-wrap">
+  <button type="button" class="bar-btn bar-desktop-only" id="new-box-btn" title="Open a new empty box" aria-label="Open a new empty box"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h16v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9z"/><path d="M4 10L2 5l7-2 3 7"/><path d="M20 10l2-5-7-2-3 7"/><line x1="12" y1="13" x2="12" y2="18"/><line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/></svg></button>
+  <button type="button" class="bar-btn bar-desktop-only" id="lock-btn" title="Lock box with passphrase" aria-label="Lock box with passphrase" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg></button>
+  <span class="bar-tool-wrap bar-desktop-only" id="copy-wrap">
     <button type="button" class="bar-btn" id="share-btn" title="Copy box share link" aria-label="Copy box share link" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg></button>
     <div class="bar-popover" role="menu" aria-label="Share box access">
       <button type="button" class="bar-pop-btn" id="copy-edit-btn" role="menuitem">Edit</button>
       <button type="button" class="bar-pop-btn" id="copy-view-btn" role="menuitem">View</button>
     </div>
   </span>
-  <button type="button" class="bar-btn" id="theme-btn" title="Toggle theme" aria-label="Toggle theme"></button>
-  <button type="button" class="bar-btn" id="about-btn" title="About" aria-label="About">?</button>
+  <button type="button" class="bar-btn bar-desktop-only" id="theme-btn" title="Toggle theme" aria-label="Toggle theme"></button>
+  <button type="button" class="bar-btn bar-desktop-only" id="about-btn" title="About" aria-label="About">?</button>
+  <span class="bar-tool-wrap" id="menu-wrap">
+    <button type="button" class="bar-btn" id="menu-btn" title="Box menu" aria-label="Box menu" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button>
+    <div id="mobile-menu" role="menu" aria-label="Box menu">
+      <button type="button" class="mobile-menu-item" id="m-new-box-btn" role="menuitem"><span class="mobile-menu-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h16v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9z"/><path d="M4 10L2 5l7-2 3 7"/><path d="M20 10l2-5-7-2-3 7"/><line x1="12" y1="13" x2="12" y2="18"/><line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/></svg></span><span>New box</span></button>
+      <button type="button" class="mobile-menu-item" id="m-lock-btn" role="menuitem"><span class="mobile-menu-icon" id="m-lock-icon"></span><span id="m-lock-label">Lock box</span></button>
+      <div class="mobile-menu-row" id="m-share-row">
+        <span class="mobile-menu-row-label"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg><span>Share</span></span>
+        <span class="mobile-menu-pills">
+          <button type="button" class="mobile-pill-btn" id="m-copy-edit-btn" role="menuitem">Edit</button>
+          <button type="button" class="mobile-pill-btn" id="m-copy-view-btn" role="menuitem">View</button>
+        </span>
+      </div>
+      <button type="button" class="mobile-menu-item" id="m-share-single-btn" role="menuitem" hidden><span class="mobile-menu-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg></span><span>Share box</span></button>
+      <div class="mobile-menu-sep" aria-hidden="true"></div>
+      <button type="button" class="mobile-menu-item" id="m-theme-btn" role="menuitem"><span class="mobile-menu-icon" id="m-theme-icon"></span><span id="m-theme-label">Dark theme</span></button>
+      <button type="button" class="mobile-menu-item" id="m-about-btn" role="menuitem"><span class="mobile-menu-icon mobile-menu-q" aria-hidden="true">?</span><span>About</span></button>
+    </div>
+  </span>
 </div>
 
 <dialog id="lock-dialog" aria-labelledby="lock-title">

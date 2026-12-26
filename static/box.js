@@ -632,6 +632,20 @@
   const copyViewBtn = $("copy-view-btn");
   const themeBtn = $("theme-btn");
   const aboutBtn = $("about-btn");
+  const menuWrapEl = $("menu-wrap");
+  const menuBtn = $("menu-btn");
+  const mNewBoxBtn = $("m-new-box-btn");
+  const mLockBtn = $("m-lock-btn");
+  const mLockIcon = $("m-lock-icon");
+  const mLockLabel = $("m-lock-label");
+  const mShareRow = $("m-share-row");
+  const mCopyEditBtn = $("m-copy-edit-btn");
+  const mCopyViewBtn = $("m-copy-view-btn");
+  const mShareSingleBtn = $("m-share-single-btn");
+  const mThemeBtn = $("m-theme-btn");
+  const mThemeIcon = $("m-theme-icon");
+  const mThemeLabel = $("m-theme-label");
+  const mAboutBtn = $("m-about-btn");
   const themeColorMeta = $("theme-color");
 
   const lockDialog = $("lock-dialog");
@@ -680,12 +694,15 @@
   function applyTheme(theme) {
     document.documentElement.dataset.theme = theme;
     if (themeColorMeta) themeColorMeta.content = theme === "dark" ? "#1c1a17" : "#f2eee7";
+    const icon = theme === "dark" ? ICON_SUN : ICON_MOON;
     if (themeBtn) {
-      themeBtn.innerHTML = theme === "dark" ? ICON_SUN : ICON_MOON;
+      themeBtn.innerHTML = icon;
       const label = theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
       themeBtn.title = label;
       themeBtn.setAttribute("aria-label", label);
     }
+    if (mThemeIcon) mThemeIcon.innerHTML = icon;
+    if (mThemeLabel) mThemeLabel.textContent = theme === "dark" ? "Light theme" : "Dark theme";
   }
 
   applyTheme(activeTheme());
@@ -911,12 +928,16 @@
 
   function updateLockButton() {
     const locked = Boolean(activeLock || isLockedRemote);
-    lockBtn.innerHTML = locked ? ICON_LOCK_CLOSED : ICON_LOCK_OPEN;
+    const icon = locked ? ICON_LOCK_CLOSED : ICON_LOCK_OPEN;
+    lockBtn.innerHTML = icon;
     lockBtn.setAttribute("aria-pressed", locked ? "true" : "false");
     const label = locked ? "Manage box passphrase" : "Lock box with passphrase";
     lockBtn.title = label;
     lockBtn.setAttribute("aria-label", label);
     lockBtn.classList.toggle("active", locked);
+    if (mLockIcon) mLockIcon.innerHTML = icon;
+    if (mLockLabel) mLockLabel.textContent = locked ? "Manage passphrase" : "Lock box";
+    if (mLockBtn) mLockBtn.classList.toggle("active", locked);
   }
 
   function isInteractive() {
@@ -2104,25 +2125,37 @@
     shareBtn.setAttribute("aria-expanded", String(open));
   }
 
+  function setBoxMenuOpen(open) {
+    if (!menuWrapEl || !menuBtn) return;
+    menuWrapEl.classList.toggle("open", open);
+    menuBtn.classList.toggle("active", open);
+    menuBtn.setAttribute("aria-expanded", String(open));
+  }
+
   window.addEventListener("pointerdown", (ev) => {
     if (copyWrapEl.classList.contains("open") && !copyWrapEl.contains(ev.target)) {
       setCopyMenuOpen(false);
     }
+    if (menuWrapEl && menuWrapEl.classList.contains("open") && !menuWrapEl.contains(ev.target)) {
+      setBoxMenuOpen(false);
+    }
   });
   window.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && copyWrapEl.classList.contains("open")) {
-      setCopyMenuOpen(false);
+    if (ev.key === "Escape") {
+      if (copyWrapEl.classList.contains("open")) setCopyMenuOpen(false);
+      if (menuWrapEl && menuWrapEl.classList.contains("open")) setBoxMenuOpen(false);
     }
   });
 
-  async function copyOrShareBoxUrl(shareUrl, copiedMsg) {
+  async function copyOrShareBoxUrl(shareUrl, copiedMsg, anchorEl) {
+    const anchor = anchorEl || shareBtn;
     const isTouchDevice =
       (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
     if (isTouchDevice && typeof navigator.share === "function") {
       try {
         await navigator.share({ title: "coopad box", url: shareUrl });
-        showToast(copiedMsg || "Box link copied", shareBtn);
+        showToast(copiedMsg || "Box link copied", anchor);
         return;
       } catch (err) {
         if (err && err.name === "AbortError") return;
@@ -2130,20 +2163,20 @@
     }
     try {
       await navigator.clipboard.writeText(shareUrl);
-      showToast(copiedMsg || "Box link copied", shareBtn);
+      showToast(copiedMsg || "Box link copied", anchor);
     } catch (_) {
       prompt("Copy this private box URL:", shareUrl);
     }
   }
 
-  async function shareBoxLink(mode) {
+  async function shareBoxLink(mode, anchorEl) {
     if (mode === "view" && boxCanShareReadOnly && boxReadKeyB64) {
       if (serverVersion === 0 && !boxReadOnly && boxWriteToken && connected) {
         dirty = true;
         await flushSave();
       }
       const viewUrl = location.origin + "/box/" + boxId + "#r." + boxReadKeyB64;
-      await copyOrShareBoxUrl(viewUrl, "View-only box link copied");
+      await copyOrShareBoxUrl(viewUrl, "View-only box link copied", anchorEl);
       return;
     }
     const msg = boxReadOnly
@@ -2151,7 +2184,7 @@
       : boxCanShareReadOnly
       ? "Box edit link copied"
       : "Box link copied";
-    await copyOrShareBoxUrl(location.href, msg);
+    await copyOrShareBoxUrl(location.href, msg, anchorEl);
   }
 
   shareBtn.addEventListener("click", (ev) => {
@@ -2173,6 +2206,58 @@
     setCopyMenuOpen(false);
     void shareBoxLink("view");
   });
+
+  if (menuBtn) {
+    menuBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      menuBtn.blur();
+      setBoxMenuOpen(!menuWrapEl.classList.contains("open"));
+    });
+  }
+  if (mNewBoxBtn) {
+    mNewBoxBtn.addEventListener("click", () => {
+      setBoxMenuOpen(false);
+      newBoxBtn.click();
+    });
+  }
+  if (mLockBtn) {
+    mLockBtn.addEventListener("click", () => {
+      setBoxMenuOpen(false);
+      lockBtn.click();
+    });
+  }
+  if (mCopyEditBtn) {
+    mCopyEditBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setBoxMenuOpen(false);
+      void shareBoxLink("edit", menuBtn);
+    });
+  }
+  if (mCopyViewBtn) {
+    mCopyViewBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setBoxMenuOpen(false);
+      void shareBoxLink("view", menuBtn);
+    });
+  }
+  if (mShareSingleBtn) {
+    mShareSingleBtn.addEventListener("click", () => {
+      setBoxMenuOpen(false);
+      void shareBoxLink(undefined, menuBtn);
+    });
+  }
+  if (mThemeBtn) {
+    mThemeBtn.addEventListener("click", () => {
+      setBoxMenuOpen(false);
+      themeBtn.click();
+    });
+  }
+  if (mAboutBtn) {
+    mAboutBtn.addEventListener("click", () => {
+      setBoxMenuOpen(false);
+      aboutBtn.click();
+    });
+  }
 
   // --- Bootstrap ---
   async function init() {
@@ -2216,6 +2301,9 @@
 
     document.body.classList.toggle("box-read-only", boxReadOnly);
     if (roWrapEl) roWrapEl.classList.toggle("show", boxReadOnly);
+    const splitShare = boxCanShareReadOnly && !boxReadOnly;
+    if (mShareRow) mShareRow.hidden = !splitShare;
+    if (mShareSingleBtn) mShareSingleBtn.hidden = splitShare;
     updateLockButton();
     updateStatus();
     renderAll();

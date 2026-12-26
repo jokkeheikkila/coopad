@@ -101,7 +101,6 @@ html, body {
   overflow-wrap: normal;
   overflow: hidden;
 }
-#editor.wrap,
 #editor:placeholder-shown {
   white-space: pre-wrap;
   overflow-wrap: break-word;
@@ -136,10 +135,6 @@ html, body {
   white-space: pre;
   overflow-wrap: normal;
   color: var(--fg);
-}
-#backdrop-inner.wrap {
-  white-space: pre-wrap;
-  overflow-wrap: break-word;
 }
 .remote-add {
   color: var(--remote-fg);
@@ -1090,13 +1085,9 @@ body.pile-mode #m-new-btn {
 body.pile-no-pad #stage {
   overflow: hidden;
 }
-#wrap-btn {
-  display: none;
-}
 body.pile-no-pad #mode-dock,
 body.pile-no-pad #peers-wrap,
 body.pile-no-pad #peers-wrap + .sep,
-body.pile-no-pad #wrap-btn,
 body.pile-no-pad #lock-btn,
 body.pile-no-pad #save-wrap,
 body.pile-no-pad #copy-wrap,
