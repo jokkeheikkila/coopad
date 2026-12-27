@@ -163,19 +163,38 @@
     );
   }
 
-  function updatePadDates(created, updated) {
-    if (created > 0) createdAtSec = created;
-    if (updated > 0) updatedAtSec = updated;
+  let pileCreatedAtSec = 0;
+  let pileUpdatedAtSec = 0;
+
+  function renderAboutDates() {
+    const lines = [];
+    if (pileCreatedAtSec > 0) {
+      lines.push("<strong>Pile created:</strong> " + formatTs(pileCreatedAtSec));
+      lines.push("<strong>Pile updated:</strong> " + formatTs(pileUpdatedAtSec || pileCreatedAtSec));
+    }
     if (createdAtSec > 0) {
-      const cStr = formatTs(createdAtSec);
-      const uStr = formatTs(updatedAtSec || createdAtSec);
-      aboutDatesEl.innerHTML =
-        "<strong>Pad created:</strong> " + cStr + "<br><strong>Pad updated:</strong> " + uStr;
+      lines.push("<strong>Pad created:</strong> " + formatTs(createdAtSec));
+      lines.push("<strong>Pad updated:</strong> " + formatTs(updatedAtSec || createdAtSec));
+    }
+    if (lines.length) {
+      aboutDatesEl.innerHTML = lines.join("<br>");
       aboutDatesEl.hidden = false;
     } else {
       aboutDatesEl.textContent = "";
       aboutDatesEl.hidden = true;
     }
+  }
+
+  function updatePadDates(created, updated) {
+    if (created > 0) createdAtSec = created;
+    if (updated > 0) updatedAtSec = updated;
+    renderAboutDates();
+  }
+
+  function updatePileDates(created, updated) {
+    if (created > 0) pileCreatedAtSec = created;
+    if (updated > 0) pileUpdatedAtSec = updated;
+    renderAboutDates();
   }
   updatePadDates(0, 0);
 
@@ -2903,6 +2922,7 @@
     openPad: openPadInPile,
     closePad: closePadInPile,
     getActivePadId: () => padId,
+    setPileDates: updatePileDates,
     syncLayout: syncDocSize,
     showToast,
     randomB64Url,

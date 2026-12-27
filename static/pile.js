@@ -1917,12 +1917,18 @@
 
       if (type === MSG_STATE && buf.length >= 29) {
         const version = Number(view.getBigUint64(1, false));
+        const created = Number(view.getBigUint64(13, false));
+        const updated = Number(view.getBigUint64(21, false));
+        if (editorApi.setPileDates) editorApi.setPileDates(created, updated);
         const ct = buf.slice(29);
         await handlePileStateFrame(version, ct);
       } else if (type === MSG_PEERS && buf.length >= 5) {
         // Pile peer count currently tracked silently.
       } else if (type === MSG_ACK && buf.length >= 25) {
         pileVersion = Number(view.getBigUint64(1, false));
+        const created = Number(view.getBigUint64(9, false));
+        const updated = Number(view.getBigUint64(17, false));
+        if (editorApi.setPileDates) editorApi.setPileDates(created, updated);
         if (pileInFlightSnap) {
           lastSyncedPile = pileInFlightSnap;
           lastSyncedPileJson = pileInFlightJson;
@@ -1937,6 +1943,9 @@
         }
       } else if (type === MSG_CONFLICT && buf.length >= 29) {
         const version = Number(view.getBigUint64(1, false));
+        const created = Number(view.getBigUint64(13, false));
+        const updated = Number(view.getBigUint64(21, false));
+        if (editorApi.setPileDates) editorApi.setPileDates(created, updated);
         const ct = buf.slice(29);
         pileInFlight = false;
         pileInFlightSnap = null;
