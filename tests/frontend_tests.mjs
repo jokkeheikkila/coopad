@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { webcrypto } from "node:crypto";
 
+const lockJs = fs.readFileSync(new URL("../static/lock.js", import.meta.url), "utf8");
 const asciiJs = fs.readFileSync(new URL("../static/ascii.js", import.meta.url), "utf8");
 const diagramsJs = fs.readFileSync(new URL("../static/diagrams.js", import.meta.url), "utf8");
 const appJs = fs.readFileSync(new URL("../static/app.js", import.meta.url), "utf8");
@@ -9,6 +10,7 @@ const pileJs = fs.readFileSync(new URL("../static/pile.js", import.meta.url), "u
 const boxJs = fs.readFileSync(new URL("../static/box.js", import.meta.url), "utf8");
 
 // Verify overall syntax of all frontend modules first.
+new Function(lockJs);
 new Function(asciiJs);
 new Function(diagramsJs);
 new Function(appJs);
@@ -1609,6 +1611,213 @@ async function makeKey() {
   for (const p of roBoxDec.box.piles) {
     assert.ok(p.k.startsWith("r."), "read-only box must only expose r. pile keys");
   }
+}
+
+// 11. Shared lock.js: random passphrase generator & full cascade transform (Box -> Pile -> Pad).
+{
+  const lockWin = {};
+  new Function("window", "crypto", lockJs)(lockWin, webcrypto);
+  const lockMod = lockWin.CoopadLock;
+  assert.ok(lockMod);
+
+  // Wordlist integrity: exact power-of-2 (512) unique lowercase words.
+  assert.equal(lockMod.WORDS.length, 512);
+  assert.equal(new Set(lockMod.WORDS).size, 512);
+  for (const w of lockMod.WORDS) {
+    assert.match(w, /^[a-z]{4,6}$/);
+  }
+
+  // Passphrase generator: >= 20 chars, 5 words joined by "-", distinct outputs.
+  const samples = new Set();
+  for (let i = 0; i < 20; i++) {
+    const p = lockMod.generatePassphrase();
+    assert.ok(p.length >= 20, "generated passphrase must meet minimum length");
+    assert.equal(p.split("-").length, 5);
+    samples.add(p);
+  }
+  assert.ok(samples.size >= 18);
+
+  // Create parent lock and a distinct custom lock.
+  const parentPass = lockMod.generatePassphrase();
+  const parentSalt = new Uint8Array(16);
+  webcrypto.getRandomValues(parentSalt);
+  const parentKey = await helpers.derivePassphraseKey(parentPass, parentSalt, lockMod.LOCK_ITER);
+  const parentLock = {
+    key: parentKey,
+    saltB64: helpers.toB64Url(parentSalt),
+    iter: lockMod.LOCK_ITER,
+  };
+
+  const customSalt = new Uint8Array(16);
+  webcrypto.getRandomValues(customSalt);
+  const customKey = await helpers.derivePassphraseKey("custom-passphrase-for-pad-only", customSalt, lockMod.LOCK_ITER);
+  const customLock = {
+    key: customKey,
+    saltB64: helpers.toB64Url(customSalt),
+    iter: lockMod.LOCK_ITER,
+  };
+
+  // Pad cascade: lock unlocked pad, preserve text + drawing, standalone decrypt works.
+  const padSeed = new Uint8Array(32);
+  webcrypto.getRandomValues(padSeed);
+  const padUrlKey = "e." + helpers.toB64Url(padSeed);
+  const padDerived = await lockMod.deriveEntityKeys("pad", padUrlKey);
+  const padId = "CascadePadId000001";
+  helpers.setContext(padId, padDerived.outerKey);
+  const origDrawing = {
+    strokes: [{ id: "s1", kind: "pen", color: "default", pts: [[10, 20], [30, 40]] }],
+  };
+  const unlockedPadCt = await helpers.encryptPayload("hello inherited lock", origDrawing);
+
+  const lockRes = await lockMod.transformEntityCiphertext({
+    kind: "pad",
+    id: padId,
+    outerKey: padDerived.outerKey,
+    ciphertext: unlockedPadCt,
+    targetLock: parentLock,
+  });
+  assert.equal(lockRes.action, "save");
+
+  // Decrypting without lock reports lockedEnvelope with parent's salt.
+  const lockedProbe = await helpers.decryptPayload(lockRes.ciphertext, null);
+  assert.ok(lockedProbe.lockedEnvelope);
+  assert.equal(lockedProbe.lockedEnvelope.salt, parentLock.saltB64);
+
+  // Standalone user re-deriving key from parentPass + lockMeta.salt decrypts exact content.
+  const standaloneKey = await helpers.derivePassphraseKey(
+    parentPass,
+    helpers.fromB64Url(lockedProbe.lockedEnvelope.salt),
+    lockedProbe.lockedEnvelope.iter
+  );
+  const standaloneDec = await helpers.decryptLockedEnvelope(lockedProbe.lockedEnvelope, standaloneKey);
+  assert.equal(standaloneDec.text, "hello inherited lock");
+  assert.deepEqual(standaloneDec.drawing, origDrawing);
+
+  // Locking again with the same parentLock skips cleanly.
+  const skipRes = await lockMod.transformEntityCiphertext({
+    kind: "pad",
+    id: padId,
+    outerKey: padDerived.outerKey,
+    ciphertext: lockRes.ciphertext,
+    targetLock: parentLock,
+  });
+  assert.equal(skipRes.action, "skip");
+
+  // Locking with a different lock refuses to overwrite custom-locked pad.
+  const customGuardRes = await lockMod.transformEntityCiphertext({
+    kind: "pad",
+    id: padId,
+    outerKey: padDerived.outerKey,
+    ciphertext: lockRes.ciphertext,
+    targetLock: customLock,
+  });
+  assert.equal(customGuardRes.action, "custom-locked");
+
+  // Unlocking with wrong prevLock leaves it untouched.
+  const wrongUnlockRes = await lockMod.transformEntityCiphertext({
+    kind: "pad",
+    id: padId,
+    outerKey: padDerived.outerKey,
+    ciphertext: lockRes.ciphertext,
+    targetLock: null,
+    prevLock: customLock,
+  });
+  assert.equal(wrongUnlockRes.action, "custom-locked");
+
+  // Unlocking with matching prevLock restores exact unlocked pad.
+  const unlockRes = await lockMod.transformEntityCiphertext({
+    kind: "pad",
+    id: padId,
+    outerKey: padDerived.outerKey,
+    ciphertext: lockRes.ciphertext,
+    targetLock: null,
+    prevLock: parentLock,
+  });
+  assert.equal(unlockRes.action, "save");
+  const unlockedAgain = await helpers.decryptPayload(unlockRes.ciphertext, null);
+  assert.equal(unlockedAgain.text, "hello inherited lock");
+  assert.deepEqual(unlockedAgain.drawing, origDrawing);
+
+  // Locking an empty (version 0) pad creates a valid locked empty pad.
+  const emptyPadRes = await lockMod.transformEntityCiphertext({
+    kind: "pad",
+    id: padId,
+    outerKey: padDerived.outerKey,
+    ciphertext: new Uint8Array(0),
+    targetLock: parentLock,
+  });
+  assert.equal(emptyPadRes.action, "save");
+  const emptyPadDec = await helpers.decryptPayload(emptyPadRes.ciphertext, parentLock);
+  assert.equal(emptyPadDec.text, "");
+
+  // Pile cascade: v2 pile extracts ONLY editable pads, preserves editBox, and unlocks cleanly.
+  const pileScope3 = {};
+  new Function("globalThis", "crypto", pileJs)(pileScope3, webcrypto);
+  const pileMod = pileScope3.CoopadPile;
+  const pileSeed = new Uint8Array(32);
+  webcrypto.getRandomValues(pileSeed);
+  const pileUrlKey = "e." + helpers.toB64Url(pileSeed);
+  const pileDerived = await lockMod.deriveEntityKeys("pile", pileUrlKey);
+  const pileId = "CascadePileId00001";
+  const roPadKey = "r." + helpers.randomB64Url(32);
+
+  const pileObj = {
+    pads: [
+      { id: padId, k: padUrlKey, t: "Editable" },
+      { id: "ReadOnlyPadId00001", k: roPadKey, t: "View only" },
+    ],
+  };
+  const unlockedPileCt = await pileMod.encryptPilePayload(
+    pileObj,
+    pileDerived.outerKey,
+    pileId,
+    null,
+    pileDerived.editKey
+  );
+
+  const pileLockRes = await lockMod.transformEntityCiphertext({
+    kind: "pile",
+    id: pileId,
+    outerKey: pileDerived.outerKey,
+    editKey: pileDerived.editKey,
+    ciphertext: unlockedPileCt,
+    targetLock: parentLock,
+  });
+  assert.equal(pileLockRes.action, "save");
+  assert.deepEqual(pileLockRes.pads, [{ id: padId, k: padUrlKey }]);
+
+  // Re-running on already-locked pile skips save AND still returns editable pads for cascade.
+  const pileSkipRes = await lockMod.transformEntityCiphertext({
+    kind: "pile",
+    id: pileId,
+    outerKey: pileDerived.outerKey,
+    editKey: pileDerived.editKey,
+    ciphertext: pileLockRes.ciphertext,
+    targetLock: parentLock,
+  });
+  assert.equal(pileSkipRes.action, "skip");
+  assert.deepEqual(pileSkipRes.pads, [{ id: padId, k: padUrlKey }]);
+
+  // Unlocking pile restores exact v2 pile and returns editable pads for cascade unlock.
+  const pileUnlockRes = await lockMod.transformEntityCiphertext({
+    kind: "pile",
+    id: pileId,
+    outerKey: pileDerived.outerKey,
+    editKey: pileDerived.editKey,
+    ciphertext: pileLockRes.ciphertext,
+    targetLock: null,
+    prevLock: parentLock,
+  });
+  assert.equal(pileUnlockRes.action, "save");
+  assert.deepEqual(pileUnlockRes.pads, [{ id: padId, k: padUrlKey }]);
+  const pileDec = await pileMod.decryptPilePayload(
+    pileUnlockRes.ciphertext,
+    pileDerived.outerKey,
+    pileId,
+    null,
+    pileDerived.editKey
+  );
+  assert.deepEqual(pileDec.pads, pileObj.pads);
 }
 
 console.log("All frontend tests passed!");

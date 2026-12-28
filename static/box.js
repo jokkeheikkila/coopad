@@ -655,6 +655,8 @@
   const lockForm = $("lock-form");
   const lockPassWrap = $("lock-pass-wrap");
   const lockPassInput = $("lock-pass");
+  const lockGenBtn = $("lock-gen");
+  const lockCopyBtn = $("lock-copy");
   const lockEyeBtn = $("lock-eye");
   const lockCountEl = $("lock-count");
   const lockConfirmWrap = $("lock-confirm-wrap");
@@ -1856,6 +1858,7 @@
       lockCountEl.classList.toggle("ok", okLen);
       const matches = lockPassInput.value === lockConfirmInput.value;
       lockSubmitBtn.disabled = lockBusy || !okLen || !matches;
+      if (lockCopyBtn) lockCopyBtn.disabled = len === 0;
       if (lockConfirmInput.value.length > 0 && !matches) {
         lockErrEl.textContent = "Passphrases do not match.";
       } else if (lockErrEl.textContent === "Passphrases do not match.") {
@@ -1863,6 +1866,9 @@
       }
     } else if (lockDialogMode === "unlock") {
       lockUnlockBtn.disabled = lockBusy || lockPassInput.value.length === 0;
+    } else {
+      lockRemoveBtn.disabled = lockBusy;
+      lockManageCancelBtn.disabled = lockBusy;
     }
   }
 
@@ -1881,6 +1887,8 @@
     lockClose.hidden = isUnlock;
     lockDialog.setAttribute("closedby", isUnlock ? "none" : "closerequest");
     lockPassWrap.hidden = isManage;
+    if (lockGenBtn) lockGenBtn.hidden = !isSet;
+    if (lockCopyBtn) lockCopyBtn.hidden = !isSet;
     lockConfirmWrap.hidden = !isSet;
     lockCountEl.hidden = !isSet;
     lockActionsSet.hidden = !isSet;
@@ -1890,7 +1898,7 @@
     if (isSet) {
       lockTitle.textContent = "Lock box with passphrase";
       lockDesc.textContent =
-        "Already protected by its private URL — add a passphrase for an extra layer of security.";
+        "Locks this box and all editable piles and pads inside it. Items with their own passphrase are kept as-is.";
       lockPassInput.placeholder = "At least " + MIN_PASSPHRASE_LEN + " characters";
       lockSubmitBtn.textContent = "Lock box";
     } else if (isUnlock) {
@@ -1902,7 +1910,8 @@
     } else {
       lockTitle.textContent = "Box is locked";
       lockDesc.textContent =
-        "This box is locked with a passphrase. Do you want to remove it?";
+        "Remove this passphrase from the box and piles/pads that inherited it? Items with their own passphrase stay locked.";
+      lockRemoveBtn.textContent = "Remove passphrase";
     }
 
     updateLockFormState();
@@ -1912,6 +1921,29 @@
 
   lockPassInput.addEventListener("input", updateLockFormState);
   lockConfirmInput.addEventListener("input", updateLockFormState);
+  if (window.CoopadLock && typeof window.CoopadLock.bindPassphraseGenerator === "function") {
+    window.CoopadLock.bindPassphraseGenerator({
+      genBtn: lockGenBtn,
+      copyBtn: lockCopyBtn,
+      passInput: lockPassInput,
+      confirmInput: lockConfirmInput,
+      setVisibility: setPassVisibility,
+      onUpdate: updateLockFormState,
+    });
+  }
+  if (window.CoopadLock && typeof window.CoopadLock.registerParentResponder === "function") {
+    window.CoopadLock.registerParentResponder((msg) => {
+      if (!activeLock || pendingLockMeta) return null;
+      if (msg.kind === "pile") {
+        const owns = Boolean(msg.id && boxData.piles.some((p) => p.id === msg.id));
+        const sameSalt = Boolean(msg.saltB64 && msg.saltB64 === activeLock.saltB64);
+        if (owns || sameSalt) return activeLock;
+      } else if (msg.kind === "pad") {
+        if (msg.saltB64 && msg.saltB64 === activeLock.saltB64) return activeLock;
+      }
+      return null;
+    });
+  }
   lockEyeBtn.addEventListener("click", () => {
     setPassVisibility(lockPassInput.type === "password");
   });
@@ -1961,13 +1993,43 @@
         const saltBytes = new Uint8Array(16);
         crypto.getRandomValues(saltBytes);
         const passKey = await derivePassphraseKey(pass, saltBytes, LOCK_ITER);
-        activeLock = { key: passKey, saltB64: toB64Url(saltBytes), iter: LOCK_ITER };
+        const nextLock = { key: passKey, saltB64: toB64Url(saltBytes), iter: LOCK_ITER };
+        activeLock = nextLock;
         isLockedRemote = true;
-        lockDialog.close();
         updateLockButton();
         updateStatus();
         markDirty();
         void flushSave();
+
+        let summary = null;
+        if (window.CoopadLock && typeof window.CoopadLock.cascadeLockToBox === "function") {
+          summary = await window.CoopadLock.cascadeLockToBox({
+            piles: boxData.piles,
+            targetLock: nextLock,
+            onProgress: ({ done, total }) => {
+              if (total > 0 && done < total) {
+                lockSubmitBtn.textContent = "Locking " + (done + 1) + "/" + total + "...";
+              }
+            },
+          });
+        }
+        lockDialog.close();
+        if (summary && (summary.pilesUpdated > 0 || summary.padsUpdated > 0 || summary.failed > 0)) {
+          const parts = [];
+          if (summary.pilesUpdated > 0) {
+            parts.push(summary.pilesUpdated + (summary.pilesUpdated === 1 ? " pile" : " piles"));
+          }
+          if (summary.padsUpdated > 0) {
+            parts.push(summary.padsUpdated + (summary.padsUpdated === 1 ? " pad" : " pads"));
+          }
+          const detail = parts.length ? parts.join(", ") + " locked" : "";
+          const msg = summary.failed > 0
+            ? "Box locked (" + (detail ? detail + ", " : "") + summary.failed + " failed)"
+            : "Box locked (" + detail + ")";
+          showToast(msg, lockBtn);
+        } else {
+          showToast("Box locked", lockBtn);
+        }
       } catch (_) {
         lockErrEl.textContent = "Failed to derive passphrase key.";
       } finally {
@@ -2005,16 +2067,56 @@
     }
   });
 
-  lockRemoveBtn.addEventListener("click", () => {
-    if (lockBusy) return;
-    activeLock = null;
-    isLockedRemote = false;
-    pendingLockMeta = null;
-    lockDialog.close();
-    updateLockButton();
-    updateStatus();
-    markDirty();
-    void flushSave();
+  lockRemoveBtn.addEventListener("click", async () => {
+    if (lockBusy || !activeLock) return;
+    const prevLock = activeLock;
+    lockBusy = true;
+    lockRemoveBtn.textContent = "Removing...";
+    updateLockFormState();
+    try {
+      activeLock = null;
+      isLockedRemote = false;
+      pendingLockMeta = null;
+      updateLockButton();
+      updateStatus();
+      markDirty();
+      void flushSave();
+
+      let summary = null;
+      if (window.CoopadLock && typeof window.CoopadLock.cascadeLockToBox === "function") {
+        summary = await window.CoopadLock.cascadeLockToBox({
+          piles: boxData.piles,
+          targetLock: null,
+          prevLock,
+          onProgress: ({ done, total }) => {
+            if (total > 0 && done < total) {
+              lockRemoveBtn.textContent = "Unlocking " + (done + 1) + "/" + total + "...";
+            }
+          },
+        });
+      }
+      lockDialog.close();
+      if (summary && (summary.pilesUpdated > 0 || summary.padsUpdated > 0 || summary.failed > 0)) {
+        const parts = [];
+        if (summary.pilesUpdated > 0) {
+          parts.push(summary.pilesUpdated + (summary.pilesUpdated === 1 ? " pile" : " piles"));
+        }
+        if (summary.padsUpdated > 0) {
+          parts.push(summary.padsUpdated + (summary.padsUpdated === 1 ? " pad" : " pads"));
+        }
+        const detail = parts.length ? parts.join(", ") + " unlocked" : "";
+        const msg = summary.failed > 0
+          ? "Box unlocked (" + (detail ? detail + ", " : "") + summary.failed + " failed)"
+          : "Box unlocked (" + detail + ")";
+        showToast(msg, lockBtn);
+      } else {
+        showToast("Passphrase removed", lockBtn);
+      }
+    } finally {
+      lockBusy = false;
+      lockRemoveBtn.textContent = "Remove passphrase";
+      updateLockFormState();
+    }
   });
 
   // --- Controls ---
@@ -2054,6 +2156,14 @@
     editingNameId = newId;
     markDirty();
     renderAll();
+    if (activeLock && window.CoopadLock && typeof window.CoopadLock.cascadeSingleEntity === "function") {
+      void window.CoopadLock.cascadeSingleEntity({
+        kind: "pile",
+        id: newId,
+        k: newKey,
+        targetLock: activeLock,
+      }).catch(() => {});
+    }
   });
 
   function setAddFormOpen(open) {
@@ -2101,6 +2211,17 @@
     editingNameId = parsed.id;
     markDirty();
     renderAll();
+    if (
+      activeLock &&
+      !parsed.k.startsWith("r.") &&
+      window.CoopadLock &&
+      typeof window.CoopadLock.cascadeLockToBox === "function"
+    ) {
+      void window.CoopadLock.cascadeLockToBox({
+        piles: [{ id: parsed.id, k: parsed.k }],
+        targetLock: activeLock,
+      }).catch(() => {});
+    }
   });
 
   newBoxBtn.addEventListener("click", () => {

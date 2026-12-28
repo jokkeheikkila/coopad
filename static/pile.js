@@ -623,6 +623,12 @@
           '<label for="pile-lock-pass" id="pile-lock-pass-label">Passphrase</label>' +
           '<div class="lock-input-row">' +
             '<input type="password" id="pile-lock-pass" autocomplete="off" spellcheck="false" placeholder="Enter at least 20 characters">' +
+            '<button type="button" class="bar-btn lock-eye" id="pile-lock-gen" title="Generate random passphrase" aria-label="Generate random passphrase">' +
+              '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="8.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/></svg>' +
+            '</button>' +
+            '<button type="button" class="bar-btn lock-eye" id="pile-lock-copy" title="Copy passphrase" aria-label="Copy passphrase">' +
+              '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>' +
+            '</button>' +
             '<button type="button" class="bar-btn lock-eye" id="pile-lock-eye" title="Show passphrase" aria-label="Show passphrase" aria-pressed="false">' +
               '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>' +
             '</button>' +
@@ -631,7 +637,10 @@
         '</div>' +
         '<div class="lock-field" id="pile-lock-confirm-wrap">' +
           '<label for="pile-lock-confirm">Confirm passphrase</label>' +
-          '<input type="password" id="pile-lock-confirm" autocomplete="off" spellcheck="false" placeholder="Re-enter passphrase">' +
+          '<div class="lock-input-row">' +
+            '<input type="password" id="pile-lock-confirm" autocomplete="off" spellcheck="false" placeholder="Re-enter passphrase">' +
+            '<span class="lock-row-spacer" aria-hidden="true"></span>' +
+          '</div>' +
         '</div>' +
         '<p class="lock-err" id="pile-lock-err" role="alert"></p>' +
         '<div class="lock-actions" id="pile-lock-actions-set">' +
@@ -714,6 +723,8 @@
   const pileLockForm = document.getElementById("pile-lock-form");
   const pileLockPassWrap = document.getElementById("pile-lock-pass-wrap");
   const pileLockPassInput = document.getElementById("pile-lock-pass");
+  const pileLockGenBtn = document.getElementById("pile-lock-gen");
+  const pileLockCopyBtn = document.getElementById("pile-lock-copy");
   const pileLockEyeBtn = document.getElementById("pile-lock-eye");
   const pileLockCountEl = document.getElementById("pile-lock-count");
   const pileLockConfirmWrap = document.getElementById("pile-lock-confirm-wrap");
@@ -806,6 +817,7 @@
       pileLockCountEl.classList.toggle("ok", okLen);
       const matches = pileLockPassInput.value === pileLockConfirmInput.value;
       pileLockSubmitBtn.disabled = pileLockBusy || !okLen || !matches;
+      if (pileLockCopyBtn) pileLockCopyBtn.disabled = len === 0;
       if (pileLockConfirmInput.value.length > 0 && !matches) {
         pileLockErrEl.textContent = "Passphrases do not match.";
       } else if (pileLockErrEl.textContent === "Passphrases do not match.") {
@@ -813,6 +825,9 @@
       }
     } else if (pileLockDialogMode === "unlock") {
       pileLockUnlockBtn.disabled = pileLockBusy || pileLockPassInput.value.length === 0;
+    } else {
+      pileLockRemoveBtn.disabled = pileLockBusy;
+      pileLockManageCancelBtn.disabled = pileLockBusy;
     }
   }
 
@@ -831,6 +846,8 @@
     pileLockClose.hidden = isUnlock;
     pileLockDialog.setAttribute("closedby", isUnlock ? "none" : "closerequest");
     pileLockPassWrap.hidden = isManage;
+    if (pileLockGenBtn) pileLockGenBtn.hidden = !isSet;
+    if (pileLockCopyBtn) pileLockCopyBtn.hidden = !isSet;
     pileLockConfirmWrap.hidden = !isSet;
     pileLockCountEl.hidden = !isSet;
     pileLockActionsSet.hidden = !isSet;
@@ -840,7 +857,7 @@
     if (isSet) {
       pileLockTitle.textContent = "Lock pile with passphrase";
       pileLockDesc.textContent =
-        "Already protected by its private URL — add a passphrase for an extra layer of security.";
+        "Locks this pile and all editable pads inside it. Pads with their own passphrase are kept as-is.";
       pileLockPassInput.placeholder = "At least " + MIN_PASSPHRASE_LEN + " characters";
       pileLockSubmitBtn.textContent = "Lock pile";
     } else if (isUnlock) {
@@ -852,7 +869,8 @@
     } else {
       pileLockTitle.textContent = "Pile is locked";
       pileLockDesc.textContent =
-        "This pile is locked with a passphrase. Do you want to remove it?";
+        "Remove this passphrase from the pile and pads that inherited it? Pads with their own passphrase stay locked.";
+      pileLockRemoveBtn.textContent = "Remove passphrase";
     }
 
     updatePileLockFormState();
@@ -900,6 +918,28 @@
   });
   pileLockPassInput.addEventListener("input", updatePileLockFormState);
   pileLockConfirmInput.addEventListener("input", updatePileLockFormState);
+  if (window.CoopadLock && typeof window.CoopadLock.bindPassphraseGenerator === "function") {
+    window.CoopadLock.bindPassphraseGenerator({
+      genBtn: pileLockGenBtn,
+      copyBtn: pileLockCopyBtn,
+      passInput: pileLockPassInput,
+      confirmInput: pileLockConfirmInput,
+      setVisibility: setPilePassVisibility,
+      onUpdate: updatePileLockFormState,
+    });
+  }
+
+  if (window.CoopadLock && typeof window.CoopadLock.registerParentResponder === "function") {
+    window.CoopadLock.registerParentResponder((msg) => {
+      if (!pileLockState || !pileInitialized || pileAwaitingPassphrase) return null;
+      if (msg.kind === "pad") {
+        const owns = Boolean(msg.id && pileData.pads.some((p) => p.id === msg.id));
+        const sameSalt = Boolean(msg.saltB64 && msg.saltB64 === pileLockState.saltB64);
+        if (owns || sameSalt) return pileLockState;
+      }
+      return null;
+    });
+  }
 
   pileLockForm.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -923,12 +963,40 @@
         const saltBytes = new Uint8Array(16);
         crypto.getRandomValues(saltBytes);
         const key = await derivePassphraseKey(pass, saltBytes, LOCK_ITER);
-        pileLockState = { key, saltB64: toB64Url(saltBytes), iter: LOCK_ITER };
+        const nextLock = { key, saltB64: toB64Url(saltBytes), iter: LOCK_ITER };
+        pileLockState = nextLock;
         pileLockPassInput.value = "";
         pileLockConfirmInput.value = "";
         updatePileLockBtn();
-        pileLockDialog.close();
         schedulePileSave(true);
+
+        let updatedPads = 0;
+        let failedPads = 0;
+        if (typeof editorApi.applyParentLock === "function") {
+          const curRes = await editorApi.applyParentLock(nextLock, null);
+          if (curRes && curRes.status === "updated") updatedPads++;
+        }
+        if (window.CoopadLock && typeof window.CoopadLock.cascadeLockToPads === "function") {
+          const res = await window.CoopadLock.cascadeLockToPads({
+            pads: pileData.pads,
+            skipPadId: activePadId,
+            targetLock: nextLock,
+            onProgress: ({ done, total }) => {
+              if (total > 0 && done < total) {
+                pileLockSubmitBtn.textContent = "Locking pads " + (done + 1) + "/" + total + "...";
+              }
+            },
+          });
+          updatedPads += res.updated;
+          failedPads += res.failed;
+        }
+        pileLockDialog.close();
+        const msg = failedPads > 0
+          ? "Pile locked (" + updatedPads + " pads updated, " + failedPads + " failed)"
+          : updatedPads > 0
+          ? "Pile & " + updatedPads + (updatedPads === 1 ? " pad locked" : " pads locked")
+          : "Pile locked";
+        editorApi.showToast(msg, pileLockBtn);
       } catch (err) {
         pileLockErrEl.textContent = "Could not derive key: " + err.message;
       } finally {
@@ -972,12 +1040,50 @@
     }
   });
 
-  pileLockRemoveBtn.addEventListener("click", () => {
+  pileLockRemoveBtn.addEventListener("click", async () => {
     if (!pileLockState || pileLockBusy) return;
-    pileLockState = null;
-    updatePileLockBtn();
-    pileLockDialog.close();
-    schedulePileSave(true);
+    const prevLock = pileLockState;
+    pileLockBusy = true;
+    pileLockRemoveBtn.textContent = "Removing...";
+    updatePileLockFormState();
+    try {
+      pileLockState = null;
+      updatePileLockBtn();
+      schedulePileSave(true);
+
+      let updatedPads = 0;
+      let failedPads = 0;
+      if (typeof editorApi.applyParentLock === "function") {
+        const curRes = await editorApi.applyParentLock(null, prevLock);
+        if (curRes && curRes.status === "updated") updatedPads++;
+      }
+      if (window.CoopadLock && typeof window.CoopadLock.cascadeLockToPads === "function") {
+        const res = await window.CoopadLock.cascadeLockToPads({
+          pads: pileData.pads,
+          skipPadId: activePadId,
+          targetLock: null,
+          prevLock,
+          onProgress: ({ done, total }) => {
+            if (total > 0 && done < total) {
+              pileLockRemoveBtn.textContent = "Unlocking pads " + (done + 1) + "/" + total + "...";
+            }
+          },
+        });
+        updatedPads += res.updated;
+        failedPads += res.failed;
+      }
+      pileLockDialog.close();
+      const msg = failedPads > 0
+        ? "Pile unlocked (" + updatedPads + " pads updated, " + failedPads + " failed)"
+        : updatedPads > 0
+        ? "Pile & " + updatedPads + (updatedPads === 1 ? " pad unlocked" : " pads unlocked")
+        : "Passphrase removed";
+      editorApi.showToast(msg, pileLockBtn);
+    } finally {
+      pileLockBusy = false;
+      pileLockRemoveBtn.textContent = "Remove passphrase";
+      updatePileLockFormState();
+    }
   });
 
   function showBanner(msg) {
@@ -1283,7 +1389,7 @@
     activePadId = item.id;
     renderPileList();
     try {
-      const opened = await editorApi.openPad(item.id, item.k);
+      const opened = await editorApi.openPad(item.id, item.k, pileLockState);
       if (opened === false || seq !== selectSeq) return;
     } catch (err) {
       if (seq !== selectSeq) return;
@@ -1752,12 +1858,54 @@
     pileInitialized = true;
 
     if (remote.lockedEnvelope) {
-      enterPilePassphraseLockView(version, remote.lockedEnvelope);
-      return;
+      if (window.CoopadLock && typeof window.CoopadLock.requestParentLock === "function") {
+        const busLock = await window.CoopadLock.requestParentLock({
+          kind: "pile",
+          id: pileId,
+          saltB64: remote.lockedEnvelope.salt,
+        });
+        if (
+          busLock &&
+          busLock.key &&
+          busLock.saltB64 === remote.lockedEnvelope.salt &&
+          busLock.iter === remote.lockedEnvelope.iter
+        ) {
+          try {
+            const decInner = await decryptLockedPileEnvelope(
+              remote.lockedEnvelope,
+              busLock.key,
+              pileId,
+              pileEditKey
+            );
+            pileLockState = busLock;
+            remote = { pads: decInner.pads, lockMeta: remote.lockedEnvelope };
+          } catch (_) {}
+        }
+      }
+      if (remote.lockedEnvelope) {
+        enterPilePassphraseLockView(version, remote.lockedEnvelope);
+        return;
+      }
     }
 
+    let inheritedFromBox = false;
     if (remote.lockMeta) {
       pileLastSyncedLockSalt = remote.lockMeta.salt;
+      updatePileLockBtn();
+    } else if (wasInit && !pileReadOnly && window.CoopadLock && typeof window.CoopadLock.requestParentLock === "function") {
+      const boxLock = await window.CoopadLock.requestParentLock({
+        kind: "pile",
+        id: pileId,
+        saltB64: "",
+      });
+      if (boxLock && boxLock.key && boxLock.saltB64 && boxLock.iter) {
+        pileLockState = boxLock;
+        pileLastSyncedLockSalt = "";
+        inheritedFromBox = true;
+        updatePileLockBtn();
+      } else {
+        pileLastSyncedLockSalt = "";
+      }
     } else if (pileLockState && !pileInFlight && !pileDirty) {
       pileLockState = null;
       pileLastSyncedLockSalt = "";
@@ -1811,6 +1959,11 @@
     }
 
     renderPileList();
+
+    if (inheritedFromBox) {
+      pileDirty = true;
+      needResave = true;
+    }
 
     if (needResave) {
       pileDirty = true;

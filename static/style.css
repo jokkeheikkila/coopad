@@ -756,6 +756,8 @@ dialog a:hover { text-decoration: underline; }
 }
 .lock-field input {
   width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--pill-border);
@@ -769,9 +771,22 @@ dialog a:hover { text-decoration: underline; }
   border-color: var(--accent);
 }
 .lock-eye {
+  width: 34px;
+  height: 34px;
+  padding: 0;
   flex-shrink: 0;
-  padding: 7px 9px;
   border: 1px solid var(--pill-border);
+}
+.lock-eye.copied {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.lock-eye[hidden] {
+  display: none;
+}
+.lock-row-spacer {
+  width: 114px;
+  flex-shrink: 0;
 }
 .lock-hint {
   margin-top: 5px;

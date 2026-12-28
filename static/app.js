@@ -58,6 +58,8 @@
   const lockForm = document.getElementById("lock-form");
   const lockPassWrap = document.getElementById("lock-pass-wrap");
   const lockPassInput = document.getElementById("lock-pass");
+  const lockGenBtn = document.getElementById("lock-gen");
+  const lockCopyBtn = document.getElementById("lock-copy");
   const lockEyeBtn = document.getElementById("lock-eye");
   const lockCountEl = document.getElementById("lock-count");
   const lockConfirmWrap = document.getElementById("lock-confirm-wrap");
@@ -120,6 +122,7 @@
   let padIdLockBytes = null;
   let cryptoKey = null;
   let lockState = null;
+  let parentLockState = null;
   let awaitingPassphrase = false;
   let pendingLockedFrame = null;
   let lastLockedEnv = null;
@@ -1302,14 +1305,37 @@
     }
 
     if (remote.lockedEnvelope) {
-      hideBanner();
-      enterPassphraseLockView(version, peers, remote.lockedEnvelope);
-      return;
+      if (!isPileMode && window.CoopadLock && typeof window.CoopadLock.requestParentLock === "function") {
+        const busLock = await window.CoopadLock.requestParentLock({
+          kind: "pad",
+          id: padId,
+          saltB64: remote.lockedEnvelope.salt,
+        });
+        if (busLock && busLock.key && busLock.saltB64 === remote.lockedEnvelope.salt && busLock.iter === remote.lockedEnvelope.iter) {
+          try {
+            const decInner = await decryptLockedEnvelope(remote.lockedEnvelope, busLock.key);
+            lockState = busLock;
+            remote = { text: decInner.text, drawing: decInner.drawing, lockMeta: remote.lockedEnvelope };
+          } catch (_) {}
+        }
+      }
+      if (remote.lockedEnvelope) {
+        hideBanner();
+        enterPassphraseLockView(version, peers, remote.lockedEnvelope);
+        return;
+      }
     }
 
+    const inheritNow = Boolean(!remote.lockMeta && parentLockState && !readOnly && !initialized);
     if (remote.lockMeta) {
       lastLockedEnv = remote.lockMeta;
       lastSyncedLockSalt = remote.lockMeta.salt;
+      updateLockBtn();
+    } else if (inheritNow) {
+      lockState = parentLockState;
+      lastLockedEnv = null;
+      lastSyncedLockSalt = "";
+      updateLockBtn();
     } else if (lockState && !inFlight && !dirty) {
       lockState = null;
       lastLockedEnv = null;
@@ -1359,6 +1385,10 @@
       drawingJson = remoteDrawJson;
       applyTextPreservingCursor(remoteText, false);
       diagramCtrl.render();
+      if (inheritNow) {
+        dirty = true;
+        needResave = true;
+      }
     } else if (local === remoteText && drawingJson === remoteDrawJson) {
       lastSyncedText = remoteText;
       lastSyncedDrawing = cloneDrawing(remoteDrawing);
@@ -2558,6 +2588,7 @@
       lockCountEl.classList.toggle("ok", okLen);
       const matches = lockPassInput.value === lockConfirmInput.value;
       lockSubmitBtn.disabled = lockBusy || !okLen || !matches;
+      if (lockCopyBtn) lockCopyBtn.disabled = len === 0;
       if (lockConfirmInput.value.length > 0 && !matches) {
         lockErrEl.textContent = "Passphrases do not match.";
       } else if (lockErrEl.textContent === "Passphrases do not match.") {
@@ -2584,6 +2615,8 @@
     lockClose.hidden = blockUnlockClose;
     lockDialog.setAttribute("closedby", blockUnlockClose ? "none" : "closerequest");
     lockPassWrap.hidden = isManage;
+    if (lockGenBtn) lockGenBtn.hidden = !isSet;
+    if (lockCopyBtn) lockCopyBtn.hidden = !isSet;
     lockConfirmWrap.hidden = !isSet;
     lockCountEl.hidden = !isSet;
     lockActionsSet.hidden = !isSet;
@@ -2683,6 +2716,16 @@
   });
   lockPassInput.addEventListener("input", updateLockFormState);
   lockConfirmInput.addEventListener("input", updateLockFormState);
+  if (window.CoopadLock && typeof window.CoopadLock.bindPassphraseGenerator === "function") {
+    window.CoopadLock.bindPassphraseGenerator({
+      genBtn: lockGenBtn,
+      copyBtn: lockCopyBtn,
+      passInput: lockPassInput,
+      confirmInput: lockConfirmInput,
+      setVisibility: setPassVisibility,
+      onUpdate: updateLockFormState,
+    });
+  }
 
   lockForm.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -2803,6 +2846,7 @@
       ws = null;
     }
     lockState = null;
+    parentLockState = null;
     awaitingPassphrase = false;
     pendingLockedFrame = null;
     lastLockedEnv = null;
@@ -2879,7 +2923,7 @@
     return true;
   }
 
-  async function openPadInPile(nextId, nextKeyB64) {
+  async function openPadInPile(nextId, nextKeyB64, parentLock = null) {
     if (!/^[A-Za-z0-9_-]{16,32}$/.test(nextId)) {
       throw new Error("invalid pad id");
     }
@@ -2890,6 +2934,10 @@
     }
     if (swSeq !== padSwitchSeq) return false;
     teardownCurrentPad();
+    parentLockState = parentLock && parentLock.key && parentLock.saltB64 ? parentLock : null;
+    if (parentLockState) {
+      lockState = parentLockState;
+    }
     noPadSelected = false;
     locked = false;
     setCopyMenuOpen(false);
@@ -2917,10 +2965,74 @@
     return true;
   }
 
+  async function applyParentLockInPile(targetLock, prevLock = null) {
+    parentLockState = targetLock && targetLock.key && targetLock.saltB64 ? targetLock : null;
+    if (noPadSelected || locked || readOnly || !padId) return { status: "skipped" };
+
+    if (parentLockState) {
+      if (awaitingPassphrase && pendingLockedFrame) {
+        const env = pendingLockedFrame.env;
+        if (env.salt === parentLockState.saltB64 && env.iter === parentLockState.iter) {
+          try {
+            const decInner = await decryptLockedEnvelope(env, parentLockState.key);
+            lockState = parentLockState;
+            lastLockedEnv = env;
+            lastSyncedLockSalt = env.salt;
+            awaitingPassphrase = false;
+            pendingLockedFrame = null;
+            editor.placeholder = DEFAULT_PLACEHOLDER;
+            editor.disabled = false;
+            lastSyncedText = decInner.text;
+            lastSyncedDrawing = cloneDrawing(decInner.drawing);
+            lastSyncedDrawingJson = JSON.stringify(decInner.drawing);
+            drawing = cloneDrawing(decInner.drawing);
+            drawingJson = lastSyncedDrawingJson;
+            applyTextPreservingCursor(decInner.text, false);
+            diagramCtrl.render();
+            updateLockBtn();
+            refreshStatus();
+            if (lockDialog.open && lockDialogMode === "unlock") lockDialog.close();
+          } catch (_) {}
+        }
+        return { status: "skipped" };
+      }
+      if (lockState && (lockState.saltB64 !== parentLockState.saltB64 || lockState.iter !== parentLockState.iter)) {
+        return { status: "custom-locked" };
+      }
+      if (lockState && lockState.saltB64 === parentLockState.saltB64 && lockState.iter === parentLockState.iter && lastSyncedLockSalt === parentLockState.saltB64) {
+        return { status: "skipped" };
+      }
+      lockState = parentLockState;
+      updateLockBtn();
+      dirty = true;
+      scheduleSave(true);
+      await drainPendingSave();
+      return { status: "updated" };
+    }
+
+    // Unlocking parent: only remove if pad's lock matches prevLock.
+    if (
+      prevLock &&
+      lockState &&
+      lockState.saltB64 === prevLock.saltB64 &&
+      lockState.iter === prevLock.iter
+    ) {
+      lockState = null;
+      lastLockedEnv = null;
+      updateLockBtn();
+      dirty = true;
+      scheduleSave(true);
+      await drainPendingSave();
+      return { status: "updated" };
+    }
+    return { status: "skipped" };
+  }
+
   window.CoopadEditor = {
     isPileMode,
     openPad: openPadInPile,
     closePad: closePadInPile,
+    applyParentLock: applyParentLockInPile,
     getActivePadId: () => padId,
     setPileDates: updatePileDates,
     syncLayout: syncDocSize,
