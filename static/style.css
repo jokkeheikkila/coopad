@@ -558,6 +558,7 @@ html, body {
 }
 body.read-only:not(.pile-no-pad) .ro-wrap { display: inline-flex; }
 body.read-only #mode-dock,
+body.read-only #diagram-btn,
 body.read-only #lock-btn,
 body.read-only #m-lock-btn {
   display: none;
@@ -1101,9 +1102,11 @@ body.pile-no-pad #stage {
   overflow: hidden;
 }
 body.pile-no-pad #mode-dock,
+body.pile-no-pad #md-dock,
 body.pile-no-pad #peers-wrap,
 body.pile-no-pad #peers-wrap + .sep,
 body.pile-no-pad #md-btn,
+body.pile-no-pad #diagram-btn,
 body.pile-no-pad #lock-btn,
 body.pile-no-pad #save-wrap,
 body.pile-no-pad #copy-wrap,
@@ -1493,6 +1496,25 @@ body.pile-resizing {
 }
 
 /* Live Markdown preview pane */
+#md-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  border: 1px solid var(--pill-border);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--muted);
+  user-select: none;
+}
+@media (max-width: 600px) {
+  #md-dock {
+    gap: 3px;
+    padding: 5px 6px;
+  }
+}
 :root {
   --md-preview-w: 46vw;
 }
@@ -1738,4 +1760,303 @@ body.md-resizing {
 .md-body .md-align-right { text-align: right; }
 .md-body del {
   opacity: 0.7;
+}
+
+/* Custom Mermaid SVG diagrams */
+.md-mermaid {
+  margin: 0 0 1em;
+  padding: 14px 16px;
+  border-radius: 8px;
+  background: var(--kbd-bg);
+  border: 1px solid var(--kbd-border);
+  overflow-x: auto;
+  text-align: center;
+}
+.md-mermaid-svg {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+  font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+}
+.md-mermaid-svg .mm-node {
+  fill: var(--bg);
+  stroke: var(--accent);
+  stroke-width: 1.6;
+}
+.md-mermaid-svg .mm-node-diamond {
+  fill: color-mix(in srgb, var(--accent) 10%, var(--bg));
+}
+.md-mermaid-svg .mm-node-cap {
+  fill: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+.md-mermaid-svg .mm-node-label {
+  fill: var(--fg);
+  font-size: 13px;
+  font-weight: 500;
+}
+.md-mermaid-svg .mm-edge {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.6;
+}
+.md-mermaid-svg .mm-edge.mm-dashed {
+  stroke-dasharray: 5 4;
+}
+.md-mermaid-svg .mm-edge.mm-thick {
+  stroke-width: 2.6;
+}
+.md-mermaid-svg .mm-arrow {
+  fill: var(--muted);
+}
+.md-mermaid-svg .mm-edge-bg {
+  fill: var(--kbd-bg);
+}
+.md-mermaid-svg .mm-edge-label {
+  fill: var(--muted);
+  font-size: 11.5px;
+}
+.md-mermaid-svg .mm-lifeline {
+  stroke: var(--pill-border);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 4;
+}
+.md-mermaid-svg .mm-note {
+  fill: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  stroke: var(--pill-border);
+  stroke-width: 1.2;
+}
+.md-mermaid-svg .mm-muted {
+  fill: var(--muted);
+  font-size: 13px;
+}
+
+/* Visual Mermaid Diagram Builder dialog */
+#diagram-dialog {
+  width: min(640px, calc(100vw - 24px));
+  max-height: calc(100vh - 32px);
+}
+.diag-dlg-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: calc(100vh - 64px);
+}
+.diag-top-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.diag-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--kbd-bg);
+  border: 1px solid var(--kbd-border);
+  gap: 2px;
+}
+.diag-seg-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.diag-seg-btn.active {
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.diag-preview-box {
+  min-height: 92px;
+  max-height: 220px;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--kbd-bg);
+  border: 1px solid var(--kbd-border);
+  text-align: center;
+}
+.diag-editor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.diag-editor-body[hidden] {
+  display: none;
+}
+.diag-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.diag-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.diag-mini-btn {
+  appearance: none;
+  border: 1px solid var(--pill-border);
+  background: var(--kbd-bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.diag-mini-btn:hover {
+  border-color: var(--accent);
+}
+.diag-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.diag-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.diag-row input,
+.diag-row select {
+  flex: 1 1 90px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--pill-border);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+}
+.diag-row input:focus,
+.diag-row select:focus {
+  outline: 1.5px solid var(--accent);
+  border-color: var(--accent);
+}
+.diag-row .diag-shape-sel,
+.diag-row .diag-style-sel {
+  flex: 0 0 auto;
+  width: auto;
+}
+.diag-row .diag-arrow-sep {
+  color: var(--muted);
+  font-size: 13px;
+  user-select: none;
+}
+.diag-row .diag-del-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.diag-row .diag-del-btn:hover {
+  background: var(--hover);
+  color: var(--err);
+}
+
+/* Rendered Markdown & Mermaid PDF print styles */
+@page {
+  margin: 16mm;
+}
+@media print {
+  :root,
+  :root[data-theme="dark"] {
+    color-scheme: light;
+    --bg: #ffffff;
+    --fg: #1f1e1b;
+    --muted: #5a5750;
+    --pill-border: #d4cfc6;
+    --kbd-bg: #f6f4f0;
+    --kbd-border: #ddd8cf;
+    --accent: #635b8c;
+    --link: #4e4675;
+  }
+  html,
+  body {
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #1f1e1b !important;
+  }
+  #stage,
+  #dock,
+  #pile-drawer,
+  #pile-mobile-open-btn,
+  #zoom-pill,
+  #banner,
+  #toast,
+  .md-resize-handle,
+  dialog {
+    display: none !important;
+  }
+  #md-preview,
+  #md-preview[hidden] {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    width: auto !important;
+    height: auto !important;
+    border: 0 !important;
+    background: #ffffff !important;
+  }
+  #md-preview-scroll {
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+  .md-body {
+    max-width: none !important;
+    margin: 0 !important;
+    color: #1f1e1b !important;
+    font-size: 11pt;
+    line-height: 1.55;
+  }
+  .md-body h1,
+  .md-body h2,
+  .md-body h3,
+  .md-body h4,
+  .md-body h5,
+  .md-body h6 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  .md-body pre,
+  .md-body blockquote,
+  .md-body table,
+  .md-body .md-mermaid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .md-body pre code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .md-mermaid {
+    background: #f6f4f0 !important;
+    border-color: #ddd8cf !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
 }

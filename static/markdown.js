@@ -471,6 +471,26 @@
           i++;
         }
         if (i < lines.length) i++; // consume closing fence
+        const codeStr = codeLines.join("\n");
+        if (
+          fence.lang &&
+          fence.lang.toLowerCase() === "mermaid" &&
+          typeof window !== "undefined" &&
+          window.CoopadMermaid &&
+          typeof window.CoopadMermaid.renderMermaidSvg === "function"
+        ) {
+          const rendered = window.CoopadMermaid.renderMermaidSvg(codeStr);
+          if (rendered && rendered.ok) {
+            html.push(
+              '<div class="md-mermaid"' +
+                lineAttr(start) +
+                ">" +
+                rendered.svg +
+                "</div>"
+            );
+            continue;
+          }
+        }
         const langClass = fence.lang
           ? ' class="language-' + escapeHtml(fence.lang) + '"'
           : "";
@@ -485,7 +505,7 @@
             "<code" +
             langClass +
             ">" +
-            escapeHtml(codeLines.join("\n")) +
+            escapeHtml(codeStr) +
             "</code></pre>"
         );
         continue;

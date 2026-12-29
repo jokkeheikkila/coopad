@@ -12,6 +12,7 @@
   } = window.CoopadDiagrams;
   const CoopadAscii = window.CoopadAscii || null;
   const CoopadMarkdown = window.CoopadMarkdown || null;
+  const CoopadMermaid = window.CoopadMermaid || null;
 
   const MSG_STATE = 0x01;
   const MSG_PEERS = 0x02;
@@ -81,8 +82,27 @@
   const saveWrap = document.getElementById("save-wrap");
   const saveBtn = document.getElementById("save-btn");
   const saveMdBtn = document.getElementById("save-md-btn");
-  const savePngBtn = document.getElementById("save-png-btn");
+  const savePdfBtn = document.getElementById("save-pdf-btn");
   const mdBtn = document.getElementById("md-btn");
+  const diagramBtn = document.getElementById("diagram-btn");
+  const diagramDialog = document.getElementById("diagram-dialog");
+  const diagCloseBtn = document.getElementById("diag-close");
+  const diagCancelBtn = document.getElementById("diag-cancel-btn");
+  const diagInsertBtn = document.getElementById("diag-insert-btn");
+  const diagTabFlow = document.getElementById("diag-tab-flow");
+  const diagTabSeq = document.getElementById("diag-tab-seq");
+  const diagDirWrap = document.getElementById("diag-dir-wrap");
+  const diagDirLr = document.getElementById("diag-dir-lr");
+  const diagDirTd = document.getElementById("diag-dir-td");
+  const diagLivePreview = document.getElementById("diag-live-preview");
+  const diagFlowEditor = document.getElementById("diag-flow-editor");
+  const diagSeqEditor = document.getElementById("diag-seq-editor");
+  const diagNodesList = document.getElementById("diag-nodes-list");
+  const diagEdgesList = document.getElementById("diag-edges-list");
+  const diagStepsList = document.getElementById("diag-steps-list");
+  const diagAddNodeBtn = document.getElementById("diag-add-node");
+  const diagAddEdgeBtn = document.getElementById("diag-add-edge");
+  const diagAddStepBtn = document.getElementById("diag-add-step");
   const mdPreview = document.getElementById("md-preview");
   const mdPreviewScroll = document.getElementById("md-preview-scroll");
   const mdPreviewBody = document.getElementById("md-preview-body");
@@ -99,7 +119,7 @@
   const mLockIcon = document.getElementById("m-lock-icon");
   const mLockLabel = document.getElementById("m-lock-label");
   const mSaveMdBtn = document.getElementById("m-save-md-btn");
-  const mSavePngBtn = document.getElementById("m-save-png-btn");
+  const mSavePdfBtn = document.getElementById("m-save-pdf-btn");
   const mShareRow = document.getElementById("m-share-row");
   const mCopyEditBtn = document.getElementById("m-copy-edit-btn");
   const mCopyViewBtn = document.getElementById("m-copy-view-btn");
@@ -2338,12 +2358,12 @@
       saveDocumentAsMd();
     });
   }
-  if (mSavePngBtn) {
-    mSavePngBtn.addEventListener("click", (ev) => {
+  if (mSavePdfBtn) {
+    mSavePdfBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       setMobileMenuOpen(false);
       if (hasUnsyncedChanges() || dirty) scheduleSave(true);
-      saveDocumentAsPng();
+      saveDocumentAsPdf();
     });
   }
   if (mCopyEditBtn) {
@@ -2403,11 +2423,11 @@
     if (hasUnsyncedChanges() || dirty) scheduleSave(true);
     saveDocumentAsMd();
   });
-  savePngBtn.addEventListener("click", (ev) => {
+  savePdfBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     setSaveMenuOpen(false);
     if (hasUnsyncedChanges() || dirty) scheduleSave(true);
-    saveDocumentAsPng();
+    saveDocumentAsPdf();
   });
   window.addEventListener("pointerdown", (ev) => {
     if (saveWrap.classList.contains("open") && !saveWrap.contains(ev.target)) {
@@ -2491,18 +2511,49 @@
   }
   newBtn.addEventListener("click", openNewPad);
 
-  // Live Markdown preview pane (local UI state, off by default)
+  // Live Markdown preview pane (local UI state, remembered in localStorage)
+  const MD_OPEN_KEY = "coopad-md-open";
   const MD_W_KEY = "coopad-md-w";
   const MD_DESKTOP_BP = 768;
   const MD_MIN_W = 240;
   const MD_MIN_EDITOR_W = 240;
   let mdOpen = false;
+  let mdPreferredOpen = false;
   let mdPreferredW = 0;
   let mdRenderRaf = 0;
   let mdRenderTimer = null;
   let lastRenderedMdText = null;
   let mdScrollLock = null;
   let mdScrollLockTimer = null;
+
+  try {
+    mdPreferredOpen = localStorage.getItem(MD_OPEN_KEY) === "1";
+  } catch (_) {}
+
+  function ensureMarkdownRenderedForPrint() {
+    if (!mdPreviewBody || !CoopadMarkdown || isViewBlocked()) return;
+    const text = editor.value;
+    if (text !== lastRenderedMdText) {
+      lastRenderedMdText = text;
+      mdPreviewBody.innerHTML = CoopadMarkdown.renderMarkdown(text);
+    }
+  }
+
+  function saveDocumentAsPdf() {
+    if (isViewBlocked()) return;
+    ensureMarkdownRenderedForPrint();
+    const prevTitle = document.title;
+    document.title = padId ? "coopad-" + padId.slice(0, 8) : "coopad";
+    const restoreTitle = () => {
+      document.title = prevTitle;
+      window.removeEventListener("afterprint", restoreTitle);
+    };
+    window.addEventListener("afterprint", restoreTitle);
+    window.print();
+    setTimeout(restoreTitle, 1500);
+  }
+
+  window.addEventListener("beforeprint", ensureMarkdownRenderedForPrint);
 
   function getPileDrawerWidth() {
     if (!isPileMode || window.innerWidth < MD_DESKTOP_BP) return 0;
@@ -2688,10 +2739,16 @@
     stage.scrollTop = Math.max(0, Math.min(maxStage, Math.round(targetTop)));
   }
 
-  function setMarkdownOpen(open) {
+  function setMarkdownOpen(open, persist = true) {
     if (!mdPreview || !mdBtn) return;
     const next = Boolean(open && !noPadSelected);
     mdOpen = next;
+    if (persist) {
+      mdPreferredOpen = Boolean(open);
+      try {
+        localStorage.setItem(MD_OPEN_KEY, mdPreferredOpen ? "1" : "0");
+      } catch (_) {}
+    }
     mdPreview.hidden = !next;
     document.body.classList.toggle("md-open", next);
     mdBtn.classList.toggle("active", next);
@@ -2759,8 +2816,514 @@
     }
   });
 
+  // Visual Mermaid Diagram Builder (Form-based, outputs standard ```mermaid blocks)
+  let diagType = "flowchart";
+  let diagFlowDir = "LR";
+  let diagNodes = [];
+  let diagEdges = [];
+  let diagSteps = [];
+  let diagNodeSeq = 1;
+  let diagEditRange = null;
+
+  function resetDiagramBuilderDefaults() {
+    diagType = "flowchart";
+    diagFlowDir = "LR";
+    diagNodeSeq = 4;
+    diagNodes = [
+      { id: "A", label: "Client", shape: "round" },
+      { id: "B", label: "Server", shape: "rect" },
+      { id: "C", label: "Database", shape: "cylinder" },
+    ];
+    diagEdges = [
+      { from: "A", to: "B", label: "HTTP", connector: "arrow" },
+      { from: "B", to: "C", label: "SQL", connector: "arrow" },
+    ];
+    diagSteps = [
+      { from: "User", to: "Server", text: "Request", dashed: false },
+      { from: "Server", to: "User", text: "Response", dashed: true },
+    ];
+  }
+
+  function findMermaidBlockAtCursor(text, pos) {
+    const lines = text.split("\n");
+    let offset = 0;
+    let curLine = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const end = offset + lines[i].length;
+      if (pos >= offset && pos <= end) {
+        curLine = i;
+        break;
+      }
+      offset = end + 1;
+    }
+
+    let openLine = -1;
+    let fenceChar = "`";
+    let fenceLen = 3;
+    for (let i = curLine; i >= 0; i--) {
+      const openM = /^ {0,3}(`{3,}|~{3,})\s*mermaid\s*$/i.exec(lines[i]);
+      if (openM) {
+        openLine = i;
+        fenceChar = openM[1][0];
+        fenceLen = openM[1].length;
+        break;
+      }
+      if (i < curLine && /^ {0,3}(`{3,}|~{3,})\s*$/.test(lines[i])) {
+        return null;
+      }
+    }
+    if (openLine === -1) return null;
+
+    let closeLine = -1;
+    for (let i = openLine + 1; i < lines.length; i++) {
+      const cm = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(lines[i]);
+      if (cm && cm[1][0] === fenceChar && cm[1].length >= fenceLen) {
+        closeLine = i;
+        break;
+      }
+    }
+    if (closeLine === -1 || curLine > closeLine) return null;
+
+    let startIdx = 0;
+    for (let i = 0; i < openLine; i++) startIdx += lines[i].length + 1;
+    let endIdx = startIdx;
+    for (let i = openLine; i <= closeLine; i++) {
+      endIdx += lines[i].length + (i < closeLine ? 1 : 0);
+    }
+    return {
+      start: startIdx,
+      end: endIdx,
+      code: lines.slice(openLine + 1, closeLine).join("\n"),
+    };
+  }
+
+  function buildCurrentMermaidCode() {
+    if (!CoopadMermaid) return "";
+    if (diagType === "sequence") {
+      return CoopadMermaid.generateSequence({ steps: diagSteps });
+    }
+    return CoopadMermaid.generateFlowchart({
+      dir: diagFlowDir,
+      nodes: diagNodes,
+      edges: diagEdges,
+    });
+  }
+
+  function updateDiagramLivePreview() {
+    if (!diagLivePreview || !CoopadMermaid) return;
+    const code = buildCurrentMermaidCode();
+    const res = CoopadMermaid.renderMermaidSvg(code);
+    if (res && res.ok) {
+      diagLivePreview.innerHTML = res.svg;
+    } else {
+      diagLivePreview.textContent = "Add at least one box or step to preview.";
+    }
+  }
+
+  function renderDiagramBuilderUi() {
+    if (!diagramDialog) return;
+    const isFlow = diagType === "flowchart";
+    diagTabFlow.classList.toggle("active", isFlow);
+    diagTabFlow.setAttribute("aria-selected", String(isFlow));
+    diagTabSeq.classList.toggle("active", !isFlow);
+    diagTabSeq.setAttribute("aria-selected", String(!isFlow));
+    diagDirWrap.hidden = !isFlow;
+    diagFlowEditor.hidden = !isFlow;
+    diagSeqEditor.hidden = isFlow;
+
+    diagDirLr.classList.toggle("active", diagFlowDir === "LR");
+    diagDirLr.setAttribute("aria-pressed", String(diagFlowDir === "LR"));
+    diagDirTd.classList.toggle("active", diagFlowDir === "TD");
+    diagDirTd.setAttribute("aria-pressed", String(diagFlowDir === "TD"));
+
+    diagInsertBtn.textContent = diagEditRange ? "Update diagram" : "Insert diagram";
+
+    if (isFlow) {
+      diagNodesList.textContent = "";
+      diagNodes.forEach((node, idx) => {
+        const row = document.createElement("div");
+        row.className = "diag-row";
+
+        const labelInp = document.createElement("input");
+        labelInp.type = "text";
+        labelInp.value = node.label;
+        labelInp.placeholder = "Box label";
+        labelInp.setAttribute("aria-label", "Box label");
+        labelInp.addEventListener("input", () => {
+          node.label = labelInp.value;
+          updateDiagramEdgeSelects();
+          updateDiagramLivePreview();
+        });
+
+        const shapeSel = document.createElement("select");
+        shapeSel.className = "diag-shape-sel";
+        shapeSel.setAttribute("aria-label", "Box shape");
+        for (const [val, txt] of [
+          ["rect", "Box"],
+          ["round", "Rounded"],
+          ["diamond", "Decision"],
+          ["cylinder", "Database"],
+          ["stadium", "Pill"],
+        ]) {
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = txt;
+          if (node.shape === val) opt.selected = true;
+          shapeSel.appendChild(opt);
+        }
+        shapeSel.addEventListener("change", () => {
+          node.shape = shapeSel.value;
+          updateDiagramLivePreview();
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "diag-del-btn";
+        delBtn.innerHTML = "&times;";
+        delBtn.title = "Remove box";
+        delBtn.setAttribute("aria-label", "Remove box");
+        delBtn.addEventListener("click", () => {
+          const removedId = node.id;
+          diagNodes.splice(idx, 1);
+          diagEdges = diagEdges.filter((e) => e.from !== removedId && e.to !== removedId);
+          renderDiagramBuilderUi();
+        });
+
+        row.append(labelInp, shapeSel, delBtn);
+        diagNodesList.appendChild(row);
+      });
+
+      renderDiagramEdgesList();
+    } else {
+      diagStepsList.textContent = "";
+      diagSteps.forEach((step, idx) => {
+        const row = document.createElement("div");
+        row.className = "diag-row";
+
+        const fromInp = document.createElement("input");
+        fromInp.type = "text";
+        fromInp.value = step.from;
+        fromInp.placeholder = "From";
+        fromInp.setAttribute("aria-label", "From participant");
+        fromInp.addEventListener("input", () => {
+          step.from = fromInp.value;
+          updateDiagramLivePreview();
+        });
+
+        const styleSel = document.createElement("select");
+        styleSel.className = "diag-style-sel";
+        styleSel.setAttribute("aria-label", "Arrow style");
+        for (const [val, txt] of [
+          ["solid", "→"],
+          ["dashed", "⇢"],
+        ]) {
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = txt;
+          if ((step.dashed ? "dashed" : "solid") === val) opt.selected = true;
+          styleSel.appendChild(opt);
+        }
+        styleSel.addEventListener("change", () => {
+          step.dashed = styleSel.value === "dashed";
+          updateDiagramLivePreview();
+        });
+
+        const toInp = document.createElement("input");
+        toInp.type = "text";
+        toInp.value = step.to;
+        toInp.placeholder = "To";
+        toInp.setAttribute("aria-label", "To participant");
+        toInp.addEventListener("input", () => {
+          step.to = toInp.value;
+          updateDiagramLivePreview();
+        });
+
+        const msgInp = document.createElement("input");
+        msgInp.type = "text";
+        msgInp.value = step.text;
+        msgInp.placeholder = "Message";
+        msgInp.setAttribute("aria-label", "Message");
+        msgInp.addEventListener("input", () => {
+          step.text = msgInp.value;
+          updateDiagramLivePreview();
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "diag-del-btn";
+        delBtn.innerHTML = "&times;";
+        delBtn.title = "Remove step";
+        delBtn.setAttribute("aria-label", "Remove step");
+        delBtn.addEventListener("click", () => {
+          diagSteps.splice(idx, 1);
+          renderDiagramBuilderUi();
+        });
+
+        row.append(fromInp, styleSel, toInp, msgInp, delBtn);
+        diagStepsList.appendChild(row);
+      });
+    }
+
+    updateDiagramLivePreview();
+  }
+
+  function updateDiagramEdgeSelects() {
+    if (!diagEdgesList) return;
+    const selects = diagEdgesList.querySelectorAll("select[data-node-sel]");
+    selects.forEach((sel) => {
+      const cur = sel.value;
+      sel.textContent = "";
+      for (const n of diagNodes) {
+        const opt = document.createElement("option");
+        opt.value = n.id;
+        opt.textContent = n.label || n.id;
+        if (n.id === cur) opt.selected = true;
+        sel.appendChild(opt);
+      }
+    });
+  }
+
+  function renderDiagramEdgesList() {
+    diagEdgesList.textContent = "";
+    diagEdges.forEach((edge, idx) => {
+      const row = document.createElement("div");
+      row.className = "diag-row";
+
+      const fromSel = document.createElement("select");
+      fromSel.setAttribute("data-node-sel", "from");
+      fromSel.setAttribute("aria-label", "From box");
+      for (const n of diagNodes) {
+        const opt = document.createElement("option");
+        opt.value = n.id;
+        opt.textContent = n.label || n.id;
+        if (n.id === edge.from) opt.selected = true;
+        fromSel.appendChild(opt);
+      }
+      fromSel.addEventListener("change", () => {
+        edge.from = fromSel.value;
+        updateDiagramLivePreview();
+      });
+
+      const connSel = document.createElement("select");
+      connSel.className = "diag-style-sel";
+      connSel.setAttribute("aria-label", "Line type");
+      for (const [val, txt] of [
+        ["arrow", "→ Arrow"],
+        ["line", "— Line"],
+        ["dashed-arrow", "⇢ Dashed arrow"],
+        ["dashed-line", "┄ Dashed line"],
+        ["both-arrows", "↔ Both arrows"],
+      ]) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = txt;
+        if ((edge.connector || "arrow") === val) opt.selected = true;
+        connSel.appendChild(opt);
+      }
+      connSel.addEventListener("change", () => {
+        edge.connector = connSel.value;
+        updateDiagramLivePreview();
+      });
+
+      const toSel = document.createElement("select");
+      toSel.setAttribute("data-node-sel", "to");
+      toSel.setAttribute("aria-label", "To box");
+      for (const n of diagNodes) {
+        const opt = document.createElement("option");
+        opt.value = n.id;
+        opt.textContent = n.label || n.id;
+        if (n.id === edge.to) opt.selected = true;
+        toSel.appendChild(opt);
+      }
+      toSel.addEventListener("change", () => {
+        edge.to = toSel.value;
+        updateDiagramLivePreview();
+      });
+
+      const lblInp = document.createElement("input");
+      lblInp.type = "text";
+      lblInp.value = edge.label || "";
+      lblInp.placeholder = "Label (optional)";
+      lblInp.setAttribute("aria-label", "Line label");
+      lblInp.addEventListener("input", () => {
+        edge.label = lblInp.value;
+        updateDiagramLivePreview();
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "diag-del-btn";
+      delBtn.innerHTML = "&times;";
+      delBtn.title = "Remove line";
+      delBtn.setAttribute("aria-label", "Remove line");
+      delBtn.addEventListener("click", () => {
+        diagEdges.splice(idx, 1);
+        renderDiagramBuilderUi();
+      });
+
+      row.append(fromSel, connSel, toSel, lblInp, delBtn);
+      diagEdgesList.appendChild(row);
+    });
+  }
+
+  function openDiagramBuilder() {
+    if (!diagramDialog || !CoopadMermaid || isEditorBlocked()) return;
+    resetDiagramBuilderDefaults();
+    diagEditRange = null;
+
+    const existing = findMermaidBlockAtCursor(editor.value, editor.selectionStart || 0);
+    if (existing) {
+      const parsedFlow = CoopadMermaid.parseFlowchart(existing.code);
+      if (parsedFlow && parsedFlow.nodes.length) {
+        diagType = "flowchart";
+        diagFlowDir = parsedFlow.dir === "TD" ? "TD" : "LR";
+        diagNodes = parsedFlow.nodes.map((n) => ({
+          id: n.id,
+          label: n.label,
+          shape: n.shape || "rect",
+        }));
+        diagEdges = parsedFlow.edges.map((e) => ({
+          from: e.from,
+          to: e.to,
+          label: e.label || "",
+          connector:
+            e.arrowStart && e.arrowEnd
+              ? "both-arrows"
+              : !e.arrowEnd && e.style === "dashed"
+              ? "dashed-line"
+              : !e.arrowEnd
+              ? "line"
+              : e.style === "dashed"
+              ? "dashed-arrow"
+              : "arrow",
+        }));
+        diagNodeSeq = diagNodes.length + 1;
+        diagEditRange = { start: existing.start, end: existing.end };
+      } else {
+        const parsedSeq = CoopadMermaid.parseSequence(existing.code);
+        if (parsedSeq && parsedSeq.steps.length) {
+          diagType = "sequence";
+          diagSteps = parsedSeq.steps
+            .filter((s) => s.kind === "msg")
+            .map((s) => ({
+              from: s.from,
+              to: s.to,
+              text: s.text || "",
+              dashed: Boolean(s.dashed),
+            }));
+          if (!diagSteps.length) {
+            diagSteps = [{ from: "User", to: "Server", text: "Request", dashed: false }];
+          }
+          diagEditRange = { start: existing.start, end: existing.end };
+        }
+      }
+    }
+
+    renderDiagramBuilderUi();
+    if (!diagramDialog.open) diagramDialog.showModal();
+  }
+
+  function commitDiagramBuilder() {
+    if (!diagramDialog || isEditorBlocked()) return;
+    const code = buildCurrentMermaidCode().trim();
+    if (!code) {
+      diagramDialog.close();
+      return;
+    }
+    const block = "```mermaid\n" + code + "\n```";
+    const val = editor.value;
+    if (diagEditRange) {
+      const pos = diagEditRange.start + block.length;
+      replaceRange(diagEditRange.start, diagEditRange.end, block, pos, pos);
+    } else {
+      const selStart = editor.selectionStart || 0;
+      const selEnd = editor.selectionEnd || selStart;
+      const needBefore = selStart > 0 && val[selStart - 1] !== "\n" ? "\n\n" : selStart > 1 && val[selStart - 2] !== "\n" ? "\n" : "";
+      const needAfter = selEnd < val.length && val[selEnd] !== "\n" ? "\n\n" : "\n";
+      const insertText = needBefore + block + needAfter;
+      const pos = selStart + insertText.length;
+      replaceRange(selStart, selEnd, insertText, pos, pos);
+    }
+    diagramDialog.close();
+    if (!mdOpen && window.innerWidth >= MD_DESKTOP_BP) {
+      setMarkdownOpen(true);
+    } else {
+      scheduleMarkdownRender();
+    }
+  }
+
+  if (diagramBtn) {
+    diagramBtn.addEventListener("click", () => {
+      diagramBtn.blur();
+      openDiagramBuilder();
+    });
+  }
+  if (diagCloseBtn) diagCloseBtn.addEventListener("click", () => diagramDialog.close());
+  if (diagCancelBtn) diagCancelBtn.addEventListener("click", () => diagramDialog.close());
+  if (diagInsertBtn) diagInsertBtn.addEventListener("click", commitDiagramBuilder);
+  if (diagramDialog) {
+    diagramDialog.addEventListener("click", (e) => {
+      if (e.target === diagramDialog) diagramDialog.close();
+    });
+  }
+  if (diagTabFlow) {
+    diagTabFlow.addEventListener("click", () => {
+      diagType = "flowchart";
+      renderDiagramBuilderUi();
+    });
+  }
+  if (diagTabSeq) {
+    diagTabSeq.addEventListener("click", () => {
+      diagType = "sequence";
+      renderDiagramBuilderUi();
+    });
+  }
+  if (diagDirLr) {
+    diagDirLr.addEventListener("click", () => {
+      diagFlowDir = "LR";
+      renderDiagramBuilderUi();
+    });
+  }
+  if (diagDirTd) {
+    diagDirTd.addEventListener("click", () => {
+      diagFlowDir = "TD";
+      renderDiagramBuilderUi();
+    });
+  }
+  if (diagAddNodeBtn) {
+    diagAddNodeBtn.addEventListener("click", () => {
+      let id = "N" + diagNodeSeq++;
+      while (diagNodes.some((n) => n.id === id)) id = "N" + diagNodeSeq++;
+      diagNodes.push({ id, label: "Step " + diagNodes.length, shape: "rect" });
+      renderDiagramBuilderUi();
+    });
+  }
+  if (diagAddEdgeBtn) {
+    diagAddEdgeBtn.addEventListener("click", () => {
+      if (!diagNodes.length) {
+        diagNodes.push({ id: "A", label: "Start", shape: "round" });
+      }
+      const from = diagNodes[Math.max(0, diagNodes.length - 2)].id;
+      const to = diagNodes[diagNodes.length - 1].id;
+      diagEdges.push({ from, to, label: "", connector: "arrow" });
+      renderDiagramBuilderUi();
+    });
+  }
+  if (diagAddStepBtn) {
+    diagAddStepBtn.addEventListener("click", () => {
+      const last = diagSteps[diagSteps.length - 1];
+      diagSteps.push({
+        from: last ? last.to : "User",
+        to: last ? last.from : "Server",
+        text: "Next step",
+        dashed: false,
+      });
+      renderDiagramBuilderUi();
+    });
+  }
+
   window.addEventListener("keydown", (e) => {
-    const dialogOpen = aboutDialog.open || lockDialog.open;
+    const dialogOpen = aboutDialog.open || lockDialog.open || Boolean(diagramDialog && diagramDialog.open);
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !dialogOpen) {
       if (!e.shiftKey && (e.key.toLowerCase() === "s" || e.code === "KeyS")) {
         e.preventDefault();
@@ -2800,12 +3363,17 @@
         if (!isViewBlocked()) setMarkdownOpen(!mdOpen);
         return;
       }
+      if (k === "d" || e.code === "KeyD") {
+        e.preventDefault();
+        if (!isEditorBlocked()) openDiagramBuilder();
+        return;
+      }
       if (k === "p" || e.code === "KeyP") {
         e.preventDefault();
         if (!isViewBlocked()) {
           setSaveMenuOpen(false);
           if (!readOnly && (hasUnsyncedChanges() || dirty)) scheduleSave(true);
-          saveDocumentAsPng();
+          saveDocumentAsPdf();
         }
         return;
       }
@@ -3181,7 +3749,7 @@
     locked = false;
     setCopyMenuOpen(false);
     setMobileMenuOpen(false);
-    if (mdOpen) setMarkdownOpen(false);
+    if (mdOpen) setMarkdownOpen(false, false);
     document.body.classList.remove("read-only");
     document.body.classList.add("pile-no-pad");
     editor.readOnly = false;
@@ -3232,6 +3800,7 @@
     updateLockBtn();
     updateMobileShareMenu();
     refreshStatus();
+    if (mdPreferredOpen && !mdOpen) setMarkdownOpen(true, false);
     connect();
     return true;
   }
@@ -3390,6 +3959,7 @@
     }
     diagramCtrl.render();
     updateLockBtn();
+    if (mdPreferredOpen && !mdOpen) setMarkdownOpen(true, false);
     if (document.visibilityState === "prerender") {
       document.addEventListener(
         "visibilitychange",

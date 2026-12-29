@@ -5,6 +5,7 @@ import { webcrypto } from "node:crypto";
 const lockJs = fs.readFileSync(new URL("../static/lock.js", import.meta.url), "utf8");
 const asciiJs = fs.readFileSync(new URL("../static/ascii.js", import.meta.url), "utf8");
 const diagramsJs = fs.readFileSync(new URL("../static/diagrams.js", import.meta.url), "utf8");
+const mermaidJs = fs.readFileSync(new URL("../static/mermaid.js", import.meta.url), "utf8");
 const markdownJs = fs.readFileSync(new URL("../static/markdown.js", import.meta.url), "utf8");
 const appJs = fs.readFileSync(new URL("../static/app.js", import.meta.url), "utf8");
 const pileJs = fs.readFileSync(new URL("../static/pile.js", import.meta.url), "utf8");
@@ -14,6 +15,7 @@ const boxJs = fs.readFileSync(new URL("../static/box.js", import.meta.url), "utf
 new Function(lockJs);
 new Function(asciiJs);
 new Function(diagramsJs);
+new Function(mermaidJs);
 new Function(markdownJs);
 new Function(appJs);
 new Function(pileJs);
@@ -1901,6 +1903,73 @@ async function makeKey() {
   assert.ok(!xss.includes("javascript:"));
   assert.ok(!xss.includes("data:text/html"));
   assert.ok(xss.includes("&lt;img src=x onerror=alert(1)&gt;"));
+}
+
+// Custom Mermaid SVG renderer & builder generator tests (static/mermaid.js)
+{
+  const mmWin = {};
+  new Function("window", mermaidJs)(mmWin);
+  new Function("window", markdownJs)(mmWin);
+  const mm = mmWin.CoopadMermaid;
+  const md = mmWin.CoopadMarkdown;
+  assert.ok(mm && typeof mm.renderMermaidSvg === "function");
+
+  // Flowchart round-trip & SVG render
+  const flowCode = mm.generateFlowchart({
+    dir: "LR",
+    nodes: [
+      { id: "A", label: "Client", shape: "round" },
+      { id: "B", label: "Server", shape: "rect" },
+      { id: "C", label: "DB", shape: "cylinder" },
+    ],
+    edges: [
+      { from: "A", to: "B", label: "HTTP", connector: "arrow" },
+      { from: "B", to: "C", label: "SQL", connector: "dashed-line" },
+      { from: "A", to: "C", label: "", connector: "line" },
+    ],
+  });
+  const flowParsed = mm.parseFlowchart(flowCode);
+  assert.equal(flowParsed.dir, "LR");
+  assert.equal(flowParsed.nodes.length, 3);
+  assert.equal(flowParsed.edges.length, 3);
+  assert.equal(flowParsed.edges[0].arrowEnd, true);
+  assert.equal(flowParsed.edges[1].arrowEnd, false);
+  assert.equal(flowParsed.edges[1].style, "dashed");
+  assert.equal(flowParsed.edges[2].arrowEnd, false);
+  assert.equal(flowParsed.edges[2].style, "solid");
+  const flowSvg = mm.renderMermaidSvg(flowCode);
+  assert.equal(flowSvg.ok, true);
+  assert.ok(flowSvg.svg.includes("<svg "));
+  assert.ok(flowSvg.svg.includes("Client"));
+  assert.ok(flowSvg.svg.includes("HTTP"));
+  assert.ok(flowSvg.svg.includes("mm-dashed"));
+
+  // Cyclic flowchart & XSS escaping
+  const cycleSvg = mm.renderMermaidSvg(
+    "flowchart TD\n  A[<script>alert(1)</script>] --> B{Retry?}\n  B -->|Yes| A"
+  );
+  assert.equal(cycleSvg.ok, true);
+  assert.ok(!cycleSvg.svg.includes("<script>"));
+  assert.ok(cycleSvg.svg.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+
+  // Sequence diagram round-trip & SVG render
+  const seqCode = mm.generateSequence({
+    steps: [
+      { from: "User", to: "Server", text: "Login", dashed: false },
+      { from: "Server", to: "User", text: "Token", dashed: true },
+    ],
+  });
+  const seqParsed = mm.parseSequence(seqCode);
+  assert.equal(seqParsed.participants.length, 2);
+  assert.equal(seqParsed.steps.length, 2);
+  const seqSvg = mm.renderMermaidSvg(seqCode);
+  assert.equal(seqSvg.ok, true);
+  assert.ok(seqSvg.svg.includes("Login"));
+  assert.ok(seqSvg.svg.includes("Token"));
+
+  // Markdown renders ```mermaid blocks via CoopadMermaid
+  const mdWithMermaid = md.renderMarkdown("# Doc\n\n```mermaid\n" + flowCode + "\n```");
+  assert.ok(mdWithMermaid.includes('<div class="md-mermaid" data-line="2"><svg '));
 }
 
 console.log("All frontend tests passed!");
