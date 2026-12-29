@@ -2519,7 +2519,7 @@
   const MD_MIN_EDITOR_W = 240;
   let mdOpen = false;
   let mdPreferredOpen = false;
-  let mdPreferredW = 0;
+  let mdPreferredW = null;
   let mdRenderRaf = 0;
   let mdRenderTimer = null;
   let lastRenderedMdText = null;
@@ -2571,7 +2571,7 @@
 
   function applyMarkdownWidth(w, persist) {
     if (window.innerWidth < MD_DESKTOP_BP) return;
-    const target = w > 0 ? w : Math.round((window.innerWidth - getPileDrawerWidth()) * 0.46);
+    const target = Number.isFinite(w) ? w : Math.round((window.innerWidth - getPileDrawerWidth()) * 0.46);
     const clamped = clampMarkdownWidth(target);
     document.documentElement.style.setProperty("--md-preview-w", clamped + "px");
     if (persist) {
@@ -2808,6 +2808,10 @@
     }
     mdResizeHandle.addEventListener("pointerup", endMdResize);
     mdResizeHandle.addEventListener("pointercancel", endMdResize);
+    mdResizeHandle.addEventListener("dblclick", () => {
+      applyMarkdownWidth(null, true);
+      syncDocSize();
+    });
   }
 
   window.addEventListener("resize", () => {
