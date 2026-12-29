@@ -43,6 +43,7 @@ const STYLE_CSS: &str = include_str!("../static/style.css");
 const LOCK_JS: &str = include_str!("../static/lock.js");
 const ASCII_JS: &str = include_str!("../static/ascii.js");
 const DIAGRAMS_JS: &str = include_str!("../static/diagrams.js");
+const MARKDOWN_JS: &str = include_str!("../static/markdown.js");
 const APP_JS: &str = include_str!("../static/app.js");
 const PILE_JS: &str = include_str!("../static/pile.js");
 const BOX_JS: &str = include_str!("../static/box.js");
@@ -67,11 +68,11 @@ const PREVIEW_INDEX_HTML: &str = "\
 <head>\n\
 <meta charset=\"utf-8\">\n\
 <meta name=\"robots\" content=\"noindex, nofollow, noarchive\">\n\
-<meta name=\"description\" content=\"Secure co-op pad for writing and drawing.\">\n\
+<meta name=\"description\" content=\"Secure co-op pad for writing.\">\n\
 <meta property=\"og:type\" content=\"website\">\n\
 <meta property=\"og:site_name\" content=\"coopad\">\n\
 <meta property=\"og:title\" content=\"coopad\">\n\
-<meta property=\"og:description\" content=\"Secure co-op pad for writing and drawing.\">\n\
+<meta property=\"og:description\" content=\"Secure co-op pad for writing.\">\n\
 <meta name=\"theme-color\" content=\"#f2eee7\">\n\
 <title>coopad</title>\n\
 </head>\n\
@@ -83,9 +84,9 @@ const PREVIEW_PAD_HTML: &str = "\
 <head>\n\
 <meta charset=\"utf-8\">\n\
 <meta name=\"robots\" content=\"noindex, nofollow, noarchive\">\n\
-<meta name=\"description\" content=\"Secure co-op pad for writing and drawing.\">\n\
+<meta name=\"description\" content=\"Secure co-op pad for writing.\">\n\
 <meta property=\"og:type\" content=\"website\">\n\
-<meta property=\"og:description\" content=\"Secure co-op pad for writing and drawing.\">\n\
+<meta property=\"og:description\" content=\"Secure co-op pad for writing.\">\n\
 <meta name=\"theme-color\" content=\"#f2eee7\">\n\
 </head>\n\
 <body></body>\n\
@@ -209,6 +210,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/lock.js", get(serve_lock_js))
         .route("/ascii.js", get(serve_ascii_js))
         .route("/diagrams.js", get(serve_diagrams_js))
+        .route("/markdown.js", get(serve_markdown_js))
         .route("/app.js", get(serve_app_js))
         .route("/pile.js", get(serve_pile_js))
         .route("/box.js", get(serve_box_js))
@@ -371,6 +373,15 @@ async fn serve_diagrams_js(headers: HeaderMap) -> Response {
         "application/javascript; charset=utf-8",
         "no-cache",
         DIAGRAMS_JS,
+    )
+}
+
+async fn serve_markdown_js(headers: HeaderMap) -> Response {
+    asset_response(
+        &headers,
+        "application/javascript; charset=utf-8",
+        "no-cache",
+        MARKDOWN_JS,
     )
 }
 

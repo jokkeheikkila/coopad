@@ -5,6 +5,7 @@ import { webcrypto } from "node:crypto";
 const lockJs = fs.readFileSync(new URL("../static/lock.js", import.meta.url), "utf8");
 const asciiJs = fs.readFileSync(new URL("../static/ascii.js", import.meta.url), "utf8");
 const diagramsJs = fs.readFileSync(new URL("../static/diagrams.js", import.meta.url), "utf8");
+const markdownJs = fs.readFileSync(new URL("../static/markdown.js", import.meta.url), "utf8");
 const appJs = fs.readFileSync(new URL("../static/app.js", import.meta.url), "utf8");
 const pileJs = fs.readFileSync(new URL("../static/pile.js", import.meta.url), "utf8");
 const boxJs = fs.readFileSync(new URL("../static/box.js", import.meta.url), "utf8");
@@ -13,9 +14,20 @@ const boxJs = fs.readFileSync(new URL("../static/box.js", import.meta.url), "utf
 new Function(lockJs);
 new Function(asciiJs);
 new Function(diagramsJs);
+new Function(markdownJs);
 new Function(appJs);
 new Function(pileJs);
 new Function(boxJs);
+
+// Guard against accidental duplicate function declarations in app.js.
+{
+  const fnCounts = new Map();
+  for (const m of appJs.matchAll(/\bfunction\s+([A-Za-z0-9_$]+)\s*\(/g)) {
+    fnCounts.set(m[1], (fnCounts.get(m[1]) || 0) + 1);
+  }
+  const dups = [...fnCounts.entries()].filter(([, c]) => c > 1).map(([name]) => name);
+  assert.deepEqual(dups, [], `Duplicate function names in app.js: ${dups.join(", ")}`);
+}
 
 // Load CoopadAscii and CoopadDiagrams directly from static/ascii.js & static/diagrams.js.
 const stubWindow = {};
@@ -1818,6 +1830,77 @@ async function makeKey() {
     pileDerived.editKey
   );
   assert.deepEqual(pileDec.pads, pileObj.pads);
+}
+
+// Markdown parser tests (static/markdown.js)
+{
+  const mdWin = {};
+  new Function("window", markdownJs)(mdWin);
+  const md = mdWin.CoopadMarkdown;
+  assert.ok(md && typeof md.renderMarkdown === "function");
+
+  // Single newline produces <br>
+  assert.equal(
+    md.renderMarkdown("first line\nsecond line"),
+    '<p data-line="0">first line<br>second line</p>'
+  );
+
+  // Headings & inline formatting + word-bounded underscores
+  const hOut = md.renderMarkdown("# Title #\n**bold** *italic* ~~strike~~ my_var_name _em_");
+  assert.ok(hOut.includes('<h1 data-line="0">Title</h1>'));
+  assert.ok(hOut.includes("<strong>bold</strong>"));
+  assert.ok(hOut.includes("<em>italic</em>"));
+  assert.ok(hOut.includes("<del>strike</del>"));
+  assert.ok(hOut.includes("my_var_name"));
+  assert.ok(hOut.includes("<em>em</em>"));
+
+  // Inline code protects formatting & HTML
+  const codeInline = md.renderMarkdown("Use `` `**not bold** <script>` `` safely.");
+  assert.ok(codeInline.includes("<code>`**not bold** &lt;script&gt;`</code>"));
+  assert.ok(!codeInline.includes("<script>"));
+
+  // Standard 4-space / tab indented code block
+  const indented = md.renderMarkdown("\tconst x = 1;\n    const y = 2;");
+  assert.equal(indented, '<pre data-line="0"><code>const x = 1;\nconst y = 2;</code></pre>');
+
+  // Fenced code blocks (closed and unclosed while typing)
+  const fenced = md.renderMarkdown("```js\nconst a = 1 < 2;\n```");
+  assert.ok(fenced.includes('<span class="md-code-lang">js</span>'));
+  assert.ok(fenced.includes('<code class="language-js">const a = 1 &lt; 2;</code>'));
+  const unclosed = md.renderMarkdown("~~~\nstill typing");
+  assert.ok(unclosed.includes("<pre data-line=\"0\"><code>still typing</code></pre>"));
+
+  // Nested lists & read-only task checkboxes
+  const listOut = md.renderMarkdown("- [ ] todo\n- [x] done\n  - nested item");
+  assert.ok(listOut.includes('<li class="md-task"><input type="checkbox" class="md-task-box" disabled>todo</li>'));
+  assert.ok(listOut.includes('<input type="checkbox" class="md-task-box" disabled checked>done'));
+  assert.ok(listOut.includes("<ul><li>nested item</li></ul>"));
+
+  // Tables with alignment & escaped pipe
+  const tbl = md.renderMarkdown("| A | B | C |\n| :--- | :---: | ---: |\n| 1\\|2 | **mid** | end |");
+  assert.ok(tbl.includes('<th class="md-align-left">A</th>'));
+  assert.ok(tbl.includes('<th class="md-align-center">B</th>'));
+  assert.ok(tbl.includes('<th class="md-align-right">C</th>'));
+  assert.ok(tbl.includes('<td class="md-align-left">1|2</td>'));
+  assert.ok(tbl.includes('<td class="md-align-center"><strong>mid</strong></td>'));
+
+  // Links with balanced parens, bare autolinks, and image-as-link
+  const links = md.renderMarkdown(
+    "[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)) and https://example.com/a(b). ![logo](https://example.com/a.png)"
+  );
+  assert.ok(links.includes('href="https://en.wikipedia.org/wiki/Rust_(programming_language)"'));
+  assert.ok(links.includes('href="https://example.com/a(b)"'));
+  assert.ok(links.includes('class="md-img-link"'));
+  assert.ok(!links.includes("<img "));
+
+  // Strict XSS & unsafe URL blocking
+  const xss = md.renderMarkdown(
+    '<img src=x onerror=alert(1)> [click](javascript:alert(1)) [data](data:text/html,hi)'
+  );
+  assert.ok(!xss.includes("<img"));
+  assert.ok(!xss.includes("javascript:"));
+  assert.ok(!xss.includes("data:text/html"));
+  assert.ok(xss.includes("&lt;img src=x onerror=alert(1)&gt;"));
 }
 
 console.log("All frontend tests passed!");

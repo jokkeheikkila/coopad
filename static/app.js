@@ -11,6 +11,7 @@
     createDiagramController,
   } = window.CoopadDiagrams;
   const CoopadAscii = window.CoopadAscii || null;
+  const CoopadMarkdown = window.CoopadMarkdown || null;
 
   const MSG_STATE = 0x01;
   const MSG_PEERS = 0x02;
@@ -79,8 +80,13 @@
   const themeColorMeta = document.getElementById("theme-color");
   const saveWrap = document.getElementById("save-wrap");
   const saveBtn = document.getElementById("save-btn");
-  const saveTxtBtn = document.getElementById("save-txt-btn");
+  const saveMdBtn = document.getElementById("save-md-btn");
   const savePngBtn = document.getElementById("save-png-btn");
+  const mdBtn = document.getElementById("md-btn");
+  const mdPreview = document.getElementById("md-preview");
+  const mdPreviewScroll = document.getElementById("md-preview-scroll");
+  const mdPreviewBody = document.getElementById("md-preview-body");
+  const mdResizeHandle = document.getElementById("md-resize-handle");
   const copyWrap = document.getElementById("copy-wrap");
   const copyBtn = document.getElementById("copy-btn");
   const copyEditBtn = document.getElementById("copy-edit-btn");
@@ -92,7 +98,7 @@
   const mLockBtn = document.getElementById("m-lock-btn");
   const mLockIcon = document.getElementById("m-lock-icon");
   const mLockLabel = document.getElementById("m-lock-label");
-  const mSaveTxtBtn = document.getElementById("m-save-txt-btn");
+  const mSaveMdBtn = document.getElementById("m-save-md-btn");
   const mSavePngBtn = document.getElementById("m-save-png-btn");
   const mShareRow = document.getElementById("m-share-row");
   const mCopyEditBtn = document.getElementById("m-copy-edit-btn");
@@ -724,6 +730,7 @@
     if (stage.scrollLeft !== prevLeft) stage.scrollLeft = prevLeft;
     if (stage.scrollTop !== prevTop) stage.scrollTop = prevTop;
     syncBackdropScroll();
+    scheduleMarkdownRender();
   }
 
   function renderHighlights() {
@@ -2114,14 +2121,14 @@
     refreshStatus();
   });
 
-  async function saveDocumentAsTxt() {
-    const filename = (padId ? "coopad-" + padId.slice(0, 8) : "coopad") + ".txt";
+  async function saveDocumentAsMd() {
+    const filename = (padId ? "coopad-" + padId.slice(0, 8) : "coopad") + ".md";
     const text = editor.value;
     if (typeof window.showSaveFilePicker === "function") {
       try {
         const handle = await window.showSaveFilePicker({
           suggestedName: filename,
-          types: [{ description: "Text file", accept: { "text/plain": [".txt"] } }],
+          types: [{ description: "Markdown file", accept: { "text/markdown": [".md"] } }],
         });
         const writable = await handle.createWritable();
         await writable.write(text);
@@ -2131,7 +2138,7 @@
         if (err && err.name === "AbortError") return;
       }
     }
-    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -2323,12 +2330,12 @@
       lockBtn.click();
     });
   }
-  if (mSaveTxtBtn) {
-    mSaveTxtBtn.addEventListener("click", (ev) => {
+  if (mSaveMdBtn) {
+    mSaveMdBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       setMobileMenuOpen(false);
       if (hasUnsyncedChanges() || dirty) scheduleSave(true);
-      saveDocumentAsTxt();
+      saveDocumentAsMd();
     });
   }
   if (mSavePngBtn) {
@@ -2390,11 +2397,11 @@
     setSaveMenuOpen(!saveWrap.classList.contains("open"));
     saveBtn.blur();
   });
-  saveTxtBtn.addEventListener("click", (ev) => {
+  saveMdBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     setSaveMenuOpen(false);
     if (hasUnsyncedChanges() || dirty) scheduleSave(true);
-    saveDocumentAsTxt();
+    saveDocumentAsMd();
   });
   savePngBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -2484,6 +2491,274 @@
   }
   newBtn.addEventListener("click", openNewPad);
 
+  // Live Markdown preview pane (local UI state, off by default)
+  const MD_W_KEY = "coopad-md-w";
+  const MD_DESKTOP_BP = 768;
+  const MD_MIN_W = 240;
+  const MD_MIN_EDITOR_W = 240;
+  let mdOpen = false;
+  let mdPreferredW = 0;
+  let mdRenderRaf = 0;
+  let mdRenderTimer = null;
+  let lastRenderedMdText = null;
+  let mdScrollLock = null;
+  let mdScrollLockTimer = null;
+
+  function getPileDrawerWidth() {
+    if (!isPileMode || window.innerWidth < MD_DESKTOP_BP) return 0;
+    const raw = getComputedStyle(document.documentElement).getPropertyValue("--pile-drawer-w");
+    const parsed = parseFloat(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 290;
+  }
+
+  function clampMarkdownWidth(w) {
+    const avail = window.innerWidth - getPileDrawerWidth();
+    const maxW = Math.max(MD_MIN_W, avail - MD_MIN_EDITOR_W);
+    const minW = Math.min(MD_MIN_W, maxW);
+    return Math.round(Math.max(minW, Math.min(maxW, w)));
+  }
+
+  function applyMarkdownWidth(w, persist) {
+    if (window.innerWidth < MD_DESKTOP_BP) return;
+    const target = w > 0 ? w : Math.round((window.innerWidth - getPileDrawerWidth()) * 0.46);
+    const clamped = clampMarkdownWidth(target);
+    document.documentElement.style.setProperty("--md-preview-w", clamped + "px");
+    if (persist) {
+      mdPreferredW = clamped;
+      try {
+        localStorage.setItem(MD_W_KEY, String(clamped));
+      } catch (_) {}
+    }
+  }
+
+  try {
+    const savedMdW = parseInt(localStorage.getItem(MD_W_KEY) || "", 10);
+    if (Number.isFinite(savedMdW) && savedMdW >= MD_MIN_W) {
+      mdPreferredW = savedMdW;
+    }
+  } catch (_) {}
+
+  function renderMarkdownNow() {
+    mdRenderRaf = 0;
+    if (mdRenderTimer) {
+      clearTimeout(mdRenderTimer);
+      mdRenderTimer = null;
+    }
+    if (!mdOpen || !mdPreviewBody || !CoopadMarkdown || isViewBlocked()) return;
+    const text = editor.value;
+    if (text === lastRenderedMdText) return;
+    lastRenderedMdText = text;
+    mdPreviewBody.innerHTML = CoopadMarkdown.renderMarkdown(text);
+  }
+
+  function scheduleMarkdownRender() {
+    if (!mdOpen || !mdPreviewBody || !CoopadMarkdown) return;
+    if (isViewBlocked()) {
+      if (lastRenderedMdText !== "") {
+        lastRenderedMdText = "";
+        mdPreviewBody.innerHTML = "";
+      }
+      return;
+    }
+    const text = editor.value;
+    if (text === lastRenderedMdText) return;
+    if (text.length > 32768) {
+      if (mdRenderTimer) clearTimeout(mdRenderTimer);
+      mdRenderTimer = setTimeout(() => {
+        mdRenderTimer = null;
+        if (!mdRenderRaf) mdRenderRaf = requestAnimationFrame(renderMarkdownNow);
+      }, 60);
+    } else if (!mdRenderRaf) {
+      mdRenderRaf = requestAnimationFrame(renderMarkdownNow);
+    }
+  }
+
+  function getMdScrollMetrics() {
+    const cs = getComputedStyle(editor);
+    const padTop = (parseFloat(cs.paddingTop) || 28) * docScale;
+    const lineH = (parseFloat(cs.lineHeight) || 24.75) * docScale;
+    const totalLines = Math.max(1, editor.value.split("\n").length);
+    return { padTop, lineH, totalLines };
+  }
+
+  function getPreviewBlocks() {
+    if (!mdPreviewBody) return [];
+    const nodes = mdPreviewBody.querySelectorAll(":scope > [data-line]");
+    const out = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const line = parseInt(nodes[i].getAttribute("data-line") || "", 10);
+      if (Number.isFinite(line)) {
+        out.push({ line, top: nodes[i].offsetTop });
+      }
+    }
+    return out;
+  }
+
+  function lockScrollSync(source) {
+    mdScrollLock = source;
+    if (mdScrollLockTimer) clearTimeout(mdScrollLockTimer);
+    mdScrollLockTimer = setTimeout(() => {
+      mdScrollLock = null;
+      mdScrollLockTimer = null;
+    }, 80);
+  }
+
+  function syncPreviewScrollFromEditor() {
+    if (!mdOpen || !mdPreviewScroll || mdScrollLock === "preview") return;
+    const maxStage = stage.scrollHeight - stage.clientHeight;
+    const maxPrev = mdPreviewScroll.scrollHeight - mdPreviewScroll.clientHeight;
+    if (maxPrev <= 0) return;
+    if (stage.scrollTop <= 1) {
+      lockScrollSync("editor");
+      mdPreviewScroll.scrollTop = 0;
+      return;
+    }
+    if (maxStage > 0 && stage.scrollTop >= maxStage - 2) {
+      lockScrollSync("editor");
+      mdPreviewScroll.scrollTop = maxPrev;
+      return;
+    }
+    const { padTop, lineH, totalLines } = getMdScrollMetrics();
+    const curLine = Math.max(0, (stage.scrollTop - padTop) / lineH);
+    const blocks = getPreviewBlocks();
+    let targetTop;
+    if (blocks.length >= 2) {
+      let prev = { line: 0, top: 0 };
+      let next = { line: totalLines, top: mdPreviewScroll.scrollHeight };
+      for (let i = 0; i < blocks.length; i++) {
+        if (blocks[i].line <= curLine) {
+          prev = blocks[i];
+        } else {
+          next = blocks[i];
+          break;
+        }
+      }
+      const span = Math.max(1, next.line - prev.line);
+      const ratio = Math.max(0, Math.min(1, (curLine - prev.line) / span));
+      targetTop = prev.top + ratio * (next.top - prev.top);
+    } else if (maxStage > 0) {
+      targetTop = (stage.scrollTop / maxStage) * maxPrev;
+    } else {
+      targetTop = 0;
+    }
+    lockScrollSync("editor");
+    mdPreviewScroll.scrollTop = Math.max(0, Math.min(maxPrev, Math.round(targetTop)));
+  }
+
+  function syncEditorScrollFromPreview() {
+    if (!mdOpen || !mdPreviewScroll || mdScrollLock === "editor") return;
+    const maxStage = stage.scrollHeight - stage.clientHeight;
+    const maxPrev = mdPreviewScroll.scrollHeight - mdPreviewScroll.clientHeight;
+    if (maxStage <= 0) return;
+    const prevTop = mdPreviewScroll.scrollTop;
+    if (prevTop <= 1) {
+      lockScrollSync("preview");
+      stage.scrollTop = 0;
+      return;
+    }
+    if (maxPrev > 0 && prevTop >= maxPrev - 2) {
+      lockScrollSync("preview");
+      stage.scrollTop = maxStage;
+      return;
+    }
+    const { padTop, lineH, totalLines } = getMdScrollMetrics();
+    const blocks = getPreviewBlocks();
+    let targetTop;
+    if (blocks.length >= 2) {
+      let prev = { line: 0, top: 0 };
+      let next = { line: totalLines, top: mdPreviewScroll.scrollHeight };
+      for (let i = 0; i < blocks.length; i++) {
+        if (blocks[i].top <= prevTop) {
+          prev = blocks[i];
+        } else {
+          next = blocks[i];
+          break;
+        }
+      }
+      const span = Math.max(1, next.top - prev.top);
+      const ratio = Math.max(0, Math.min(1, (prevTop - prev.top) / span));
+      const targetLine = prev.line + ratio * (next.line - prev.line);
+      targetTop = padTop + targetLine * lineH;
+    } else if (maxPrev > 0) {
+      targetTop = (prevTop / maxPrev) * maxStage;
+    } else {
+      targetTop = 0;
+    }
+    lockScrollSync("preview");
+    stage.scrollTop = Math.max(0, Math.min(maxStage, Math.round(targetTop)));
+  }
+
+  function setMarkdownOpen(open) {
+    if (!mdPreview || !mdBtn) return;
+    const next = Boolean(open && !noPadSelected);
+    mdOpen = next;
+    mdPreview.hidden = !next;
+    document.body.classList.toggle("md-open", next);
+    mdBtn.classList.toggle("active", next);
+    mdBtn.setAttribute("aria-pressed", String(next));
+    if (next) {
+      applyMarkdownWidth(mdPreferredW, false);
+      lastRenderedMdText = null;
+      renderMarkdownNow();
+      syncDocSize();
+      requestAnimationFrame(syncPreviewScrollFromEditor);
+    } else {
+      syncDocSize();
+    }
+  }
+
+  if (mdBtn) {
+    mdBtn.addEventListener("click", () => {
+      if (isViewBlocked()) return;
+      setMarkdownOpen(!mdOpen);
+      mdBtn.blur();
+    });
+  }
+
+  if (stage && mdPreviewScroll) {
+    stage.addEventListener("scroll", syncPreviewScrollFromEditor, { passive: true });
+    mdPreviewScroll.addEventListener("scroll", syncEditorScrollFromPreview, { passive: true });
+  }
+
+  if (mdResizeHandle && mdPreview) {
+    let resizingMd = false;
+    let mdStartX = 0;
+    let mdStartW = 0;
+    mdResizeHandle.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 || window.innerWidth < MD_DESKTOP_BP) return;
+      ev.preventDefault();
+      resizingMd = true;
+      mdStartX = ev.clientX;
+      mdStartW = mdPreview.getBoundingClientRect().width;
+      mdResizeHandle.classList.add("active");
+      document.body.classList.add("md-resizing");
+      try { mdResizeHandle.setPointerCapture(ev.pointerId); } catch (_) {}
+    });
+    mdResizeHandle.addEventListener("pointermove", (ev) => {
+      if (!resizingMd) return;
+      const dx = mdStartX - ev.clientX;
+      applyMarkdownWidth(mdStartW + dx, false);
+      syncDocSize();
+    });
+    function endMdResize(ev) {
+      if (!resizingMd) return;
+      resizingMd = false;
+      mdResizeHandle.classList.remove("active");
+      document.body.classList.remove("md-resizing");
+      try { mdResizeHandle.releasePointerCapture(ev.pointerId); } catch (_) {}
+      applyMarkdownWidth(mdPreview.getBoundingClientRect().width, true);
+      syncDocSize();
+    }
+    mdResizeHandle.addEventListener("pointerup", endMdResize);
+    mdResizeHandle.addEventListener("pointercancel", endMdResize);
+  }
+
+  window.addEventListener("resize", () => {
+    if (mdOpen && window.innerWidth >= MD_DESKTOP_BP) {
+      applyMarkdownWidth(mdPreferredW, false);
+    }
+  });
+
   window.addEventListener("keydown", (e) => {
     const dialogOpen = aboutDialog.open || lockDialog.open;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !dialogOpen) {
@@ -2492,7 +2767,7 @@
         if (!isViewBlocked()) {
           setSaveMenuOpen(false);
           if (!readOnly && (hasUnsyncedChanges() || dirty)) scheduleSave(true);
-          saveDocumentAsTxt();
+          saveDocumentAsMd();
         }
         return;
       }
@@ -2520,14 +2795,9 @@
         if (!isViewBlocked()) sharePadLink();
         return;
       }
-      if (k === "d" || e.code === "KeyD") {
+      if (k === "m" || e.code === "KeyM") {
         e.preventDefault();
-        if (!isEditorBlocked()) diagramCtrl.toggleDrawMode();
-        return;
-      }
-      if (k === "a" || e.code === "KeyA") {
-        e.preventDefault();
-        if (!isEditorBlocked()) diagramCtrl.toggleAsciiMode();
+        if (!isViewBlocked()) setMarkdownOpen(!mdOpen);
         return;
       }
       if (k === "p" || e.code === "KeyP") {
@@ -2911,6 +3181,7 @@
     locked = false;
     setCopyMenuOpen(false);
     setMobileMenuOpen(false);
+    if (mdOpen) setMarkdownOpen(false);
     document.body.classList.remove("read-only");
     document.body.classList.add("pile-no-pad");
     editor.readOnly = false;
@@ -3035,7 +3306,12 @@
     applyParentLock: applyParentLockInPile,
     getActivePadId: () => padId,
     setPileDates: updatePileDates,
-    syncLayout: syncDocSize,
+    syncLayout: () => {
+      if (mdOpen && window.innerWidth >= MD_DESKTOP_BP) {
+        applyMarkdownWidth(mdPreferredW, false);
+      }
+      syncDocSize();
+    },
     showToast,
     randomB64Url,
     toB64Url,
@@ -3129,6 +3405,7 @@
     }
   }
 
+  diagramCtrl.exitDrawMode();
   syncDocSize();
   init();
 })();

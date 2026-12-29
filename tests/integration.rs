@@ -690,7 +690,7 @@ async fn open_graph_meta_tags_omit_title_on_pad_urls_and_exclude_og_url() {
     assert!(root.starts_with("HTTP/1.1 200"));
     assert!(root.contains(r#"<meta property="og:site_name" content="coopad">"#));
     assert!(root.contains(r#"<meta property="og:title" content="coopad">"#));
-    assert!(root.contains(r#"<meta property="og:description" content="Secure co-op pad for writing and drawing.">"#));
+    assert!(root.contains(r#"<meta property="og:description" content="Secure co-op pad for writing.">"#));
     assert!(root.contains("<title>coopad</title>"));
     assert!(!root.contains(r#"property="og:url""#));
     assert!(!root.contains(r#"property="og:image""#));
@@ -698,7 +698,7 @@ async fn open_graph_meta_tags_omit_title_on_pad_urls_and_exclude_og_url() {
     let pad_id = "AbCdEf1234567890_xYz";
     let pad = browser_get(addr, &format!("/{pad_id}")).await;
     assert!(pad.starts_with("HTTP/1.1 200"));
-    assert!(pad.contains(r#"<meta property="og:description" content="Secure co-op pad for writing and drawing.">"#));
+    assert!(pad.contains(r#"<meta property="og:description" content="Secure co-op pad for writing.">"#));
     assert!(!pad.contains(r#"property="og:site_name""#));
     assert!(!pad.contains(r#"property="og:title""#));
     assert!(!pad.contains("<title>"));
@@ -783,7 +783,7 @@ async fn blocks_crawlers_bots_cli_clients_and_headless_browsers() {
         );
         assert!(!root_hdrs.to_ascii_lowercase().contains("set-cookie:"));
         assert!(root_body.contains(r#"<meta property="og:title" content="coopad">"#));
-        assert!(root_body.contains(r#"<meta property="og:description" content="Secure co-op pad for writing and drawing.">"#));
+        assert!(root_body.contains(r#"<meta property="og:description" content="Secure co-op pad for writing.">"#));
         assert!(!root_body.contains("<script"));
 
         let pad_resp = raw_http(
@@ -800,7 +800,7 @@ async fn blocks_crawlers_bots_cli_clients_and_headless_browsers() {
             pad_hdrs.lines().next().unwrap_or("")
         );
         assert!(!pad_hdrs.to_ascii_lowercase().contains("set-cookie:"));
-        assert!(pad_body.contains(r#"<meta property="og:description" content="Secure co-op pad for writing and drawing.">"#));
+        assert!(pad_body.contains(r#"<meta property="og:description" content="Secure co-op pad for writing.">"#));
         assert!(!pad_body.contains(r#"property="og:title""#));
         assert!(!pad_body.contains("<title>"));
         assert!(!pad_body.contains("<script"));
