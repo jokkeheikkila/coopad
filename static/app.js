@@ -10,23 +10,38 @@
     mergeDrawingThreeWay,
     createDiagramController,
   } = window.CoopadDiagrams;
+  const CoopadLock = window.CoopadLock;
+  const {
+    MSG_STATE,
+    MSG_PEERS,
+    MSG_ACK,
+    MSG_ERROR,
+    MSG_CONFLICT,
+    MSG_STATE_AUTH,
+    MIN_PASSPHRASE_LEN,
+    LOCK_KDF,
+    LOCK_ITER,
+    ICONS,
+    toB64Url,
+    fromB64Url,
+    randomB64Url,
+    formatTs,
+    extractLockMeta,
+    derivePassphraseKey,
+    deriveScopedKeys,
+    buildSaveFrame,
+    createToastController,
+    copyOrShareUrl: sharedCopyOrShareUrl,
+    bindBackdropClose,
+  } = CoopadLock;
   const CoopadAscii = window.CoopadAscii || null;
   const CoopadMarkdown = window.CoopadMarkdown || null;
   const CoopadMermaid = window.CoopadMermaid || null;
 
-  const MSG_STATE = 0x01;
-  const MSG_PEERS = 0x02;
-  const MSG_ACK = 0x03;
-  const MSG_ERROR = 0x04;
-  const MSG_CONFLICT = 0x05;
-  const MSG_STATE_AUTH = 0x06;
   const DEBOUNCE_MS = 60;
   const HIGHLIGHT_HOLD_MS = 3000;
   const HIGHLIGHT_FADE_MS = 1000;
   const HIGHLIGHT_TICK_MS = 100;
-  const MIN_PASSPHRASE_LEN = 20;
-  const LOCK_KDF = "pbkdf2-sha256";
-  const LOCK_ITER = 600000;
 
   const stage = document.getElementById("stage");
   const docSizer = document.getElementById("doc-sizer");
@@ -151,7 +166,6 @@
   let parentLockState = null;
   let awaitingPassphrase = false;
   let pendingLockedFrame = null;
-  let lastLockedEnv = null;
   let lastSyncedLockSalt = "";
   let inFlightLockSalt = null;
   let lockDialogMode = "set";
@@ -178,19 +192,6 @@
   let saveTimer = null;
   let reconnectTimer = null;
   let reconnectDelay = 500;
-
-  function pad2(n) {
-    return n < 10 ? "0" + n : String(n);
-  }
-
-  function formatTs(sec) {
-    if (!(sec > 0)) return "";
-    const d = new Date(sec * 1000);
-    return (
-      d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) +
-      " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes())
-    );
-  }
 
   let pileCreatedAtSec = 0;
   let pileUpdatedAtSec = 0;
@@ -237,17 +238,15 @@
     return mediaDark && mediaDark.matches ? "dark" : "light";
   }
 
-  const SUN_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
-  const MOON_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
-
   function applyTheme(theme) {
     document.documentElement.dataset.theme = theme;
     if (themeColorMeta) themeColorMeta.content = theme === "dark" ? "#1c1a17" : "#f2eee7";
     const label = theme === "dark" ? "Light theme" : "Dark theme";
-    themeBtn.innerHTML = theme === "dark" ? SUN_ICON : MOON_ICON;
+    const icon = theme === "dark" ? ICONS.SUN : ICONS.MOON;
+    themeBtn.innerHTML = icon;
     themeBtn.title = "Switch to " + label.toLowerCase();
     themeBtn.setAttribute("aria-label", themeBtn.title);
-    if (mThemeIcon) mThemeIcon.innerHTML = theme === "dark" ? SUN_ICON : MOON_ICON;
+    if (mThemeIcon) mThemeIcon.innerHTML = icon;
     if (mThemeLabel) mThemeLabel.textContent = label;
   }
   themeBtn.addEventListener("click", () => {
@@ -263,37 +262,7 @@
   }
   applyTheme(activeTheme());
 
-  let toastTimer = null;
-  const TOAST_CHECK_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
-  function showToast(msg, anchorEl) {
-    if (!toastEl) return;
-    toastEl.innerHTML = TOAST_CHECK_ICON;
-    const span = document.createElement("span");
-    span.textContent = msg;
-    toastEl.appendChild(span);
-    const pad = 12;
-    const w = toastEl.offsetWidth;
-    const h = toastEl.offsetHeight;
-    let left = (window.innerWidth - w) / 2;
-    let top = 16;
-    if (anchorEl && anchorEl.getBoundingClientRect) {
-      const r = anchorEl.getBoundingClientRect();
-      if (r.width > 0 || r.height > 0) {
-        left = r.left + r.width / 2 - w / 2;
-        top = r.top - h - 14;
-      }
-    }
-    left = Math.max(pad, Math.min(window.innerWidth - w - pad, left));
-    top = Math.max(pad, Math.min(window.innerHeight - h - pad, top));
-    toastEl.style.left = Math.round(left) + "px";
-    toastEl.style.top = Math.round(top) + "px";
-    toastEl.classList.add("show");
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      toastEl.classList.remove("show");
-      toastTimer = null;
-    }, 2000);
-  }
+  const showToast = createToastController(toastEl, 2000);
 
   function showBanner(msg) {
     banner.textContent = msg;
@@ -336,12 +305,10 @@
     return lockState ? lockState.saltB64 : "";
   }
 
-  const UNLOCK_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>';
-  const LOCK_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
-
   function updateLockBtn() {
     const isProtected = Boolean(lockState || awaitingPassphrase);
-    lockBtn.innerHTML = isProtected ? LOCK_ICON : UNLOCK_ICON;
+    const icon = isProtected ? ICONS.LOCK_CLOSED : ICONS.LOCK_OPEN;
+    lockBtn.innerHTML = icon;
     lockBtn.classList.toggle("active", isProtected);
     lockBtn.setAttribute("aria-pressed", String(isProtected));
     const label = awaitingPassphrase
@@ -353,7 +320,7 @@
     lockBtn.setAttribute("aria-label", label);
     if (mLockBtn) {
       mLockBtn.classList.toggle("active", isProtected);
-      if (mLockIcon) mLockIcon.innerHTML = isProtected ? LOCK_ICON : UNLOCK_ICON;
+      if (mLockIcon) mLockIcon.innerHTML = icon;
       if (mLockLabel) {
         mLockLabel.textContent = awaitingPassphrase
           ? "Unlock pad"
@@ -371,107 +338,8 @@
     mShareSingleBtn.hidden = split;
   }
 
-  function toB64Url(bytes) {
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  }
-  function fromB64Url(str) {
-    const norm = str.replace(/-/g, "+").replace(/_/g, "/");
-    const pad = norm.length % 4 ? "=".repeat(4 - (norm.length % 4)) : "";
-    const bin = atob(norm + pad);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  }
-  function randomB64Url(numBytes) {
-    const buf = new Uint8Array(numBytes);
-    crypto.getRandomValues(buf);
-    return toB64Url(buf);
-  }
-
-  async function sha256Labeled(label, rawBytes) {
-    const prefix = enc.encode(label);
-    const data = new Uint8Array(prefix.length + rawBytes.length);
-    data.set(prefix, 0);
-    data.set(rawBytes, prefix.length);
-    return new Uint8Array(await crypto.subtle.digest("SHA-256", data));
-  }
-
-  async function derivePadKeys(keyStr) {
-    if (typeof keyStr !== "string" || !keyStr) throw new Error("missing key");
-    if (keyStr.startsWith("e.")) {
-      const seedBytes = fromB64Url(keyStr.slice(2));
-      if (seedBytes.length !== 32) throw new Error("wrong key length");
-      const encKeyBytes = await sha256Labeled("coopad:read:", seedBytes);
-      const tokenBytes = await sha256Labeled("coopad:write:", seedBytes);
-      const key = await crypto.subtle.importKey(
-        "raw",
-        encKeyBytes,
-        { name: "AES-GCM" },
-        false,
-        ["encrypt", "decrypt"]
-      );
-      return {
-        key,
-        readOnly: false,
-        canShareReadOnly: true,
-        readKeyB64: toB64Url(encKeyBytes),
-        writeToken: tokenBytes,
-      };
-    }
-    if (keyStr.startsWith("r.")) {
-      const rawKey = keyStr.slice(2);
-      const encKeyBytes = fromB64Url(rawKey);
-      if (encKeyBytes.length !== 32) throw new Error("wrong key length");
-      const key = await crypto.subtle.importKey(
-        "raw",
-        encKeyBytes,
-        { name: "AES-GCM" },
-        false,
-        ["decrypt"]
-      );
-      return {
-        key,
-        readOnly: true,
-        canShareReadOnly: false,
-        readKeyB64: rawKey,
-        writeToken: null,
-      };
-    }
-    const keyBytes = fromB64Url(keyStr);
-    if (keyBytes.length !== 32) throw new Error("wrong key length");
-    const key = await crypto.subtle.importKey(
-      "raw",
-      keyBytes,
-      { name: "AES-GCM" },
-      false,
-      ["encrypt", "decrypt"]
-    );
-    return {
-      key,
-      readOnly: false,
-      canShareReadOnly: false,
-      readKeyB64: "",
-      writeToken: null,
-    };
-  }
-
-  async function derivePassphraseKey(passphrase, saltBytes, iter) {
-    const baseKey = await crypto.subtle.importKey(
-      "raw",
-      enc.encode(passphrase),
-      "PBKDF2",
-      false,
-      ["deriveKey"]
-    );
-    return crypto.subtle.deriveKey(
-      { name: "PBKDF2", salt: saltBytes, iterations: iter, hash: "SHA-256" },
-      baseKey,
-      { name: "AES-GCM", length: 256 },
-      false,
-      ["encrypt", "decrypt"]
-    );
+  function derivePadKeys(keyStr) {
+    return deriveScopedKeys("pad", keyStr);
   }
 
   function parsePadBody(obj) {
@@ -479,23 +347,6 @@
       return { text: obj.b, drawing: sanitizeDrawing(obj.d) };
     }
     throw new Error("unsupported payload format");
-  }
-
-  function extractLockMeta(obj) {
-    const m = obj && obj.lock && typeof obj.lock === "object" ? obj.lock : obj && obj.v === 3 ? obj : null;
-    if (
-      m &&
-      m.kdf === LOCK_KDF &&
-      typeof m.salt === "string" &&
-      typeof m.iv === "string" &&
-      typeof m.ct === "string" &&
-      Number.isInteger(m.iter) &&
-      m.iter >= 100000 &&
-      m.iter <= 5000000
-    ) {
-      return m;
-    }
-    return null;
   }
 
   async function encryptPayload(text, dr, activeLock = lockState) {
@@ -514,15 +365,15 @@
           enc.encode(JSON.stringify(body))
         )
       );
-      const lockMeta = {
-        kdf: LOCK_KDF,
-        iter: activeLock.iter,
-        salt: activeLock.saltB64,
-        iv: toB64Url(innerIv),
-        ct: toB64Url(innerCt),
+      env = {
+        lock: {
+          kdf: LOCK_KDF,
+          iter: activeLock.iter,
+          salt: activeLock.saltB64,
+          iv: toB64Url(innerIv),
+          ct: toB64Url(innerCt),
+        },
       };
-      env = { lock: lockMeta };
-      lastLockedEnv = lockMeta;
     }
     const payload = enc.encode(JSON.stringify(env));
     const ct = new Uint8Array(
@@ -674,9 +525,7 @@
 
   function syncBackdropScroll() {
     if (!remoteHighlights.length) return;
-    backdropInner.style.width = editor.classList.contains("wrap")
-      ? editor.clientWidth + "px"
-      : "max-content";
+    backdropInner.style.width = "max-content";
   }
 
   const MIN_ZOOM = 0.25;
@@ -714,19 +563,16 @@
     const vw = stage.clientWidth || window.innerWidth || 1024;
     const vh = stage.clientHeight || window.innerHeight || 768;
     const drawB = drawingBounds(drawing);
-    const wrapOn = editor.classList.contains("wrap");
 
     const hasText = editor.value.length > 0;
     let textW = vw;
-    if (!wrapOn) {
-      if (hasText) {
-        editor.style.width = "1px";
-        textW = Math.max(vw, editor.scrollWidth);
-        editor.style.width = "";
-      }
-      if (asciiPreviewState) {
-        textW = Math.max(textW, backdropInner.scrollWidth);
-      }
+    if (hasText) {
+      editor.style.width = "1px";
+      textW = Math.max(vw, editor.scrollWidth);
+      editor.style.width = "";
+    }
+    if (asciiPreviewState) {
+      textW = Math.max(textW, backdropInner.scrollWidth);
     }
     const neededW = Math.max(textW, drawB.maxX);
     docOverflowW = neededW > vw;
@@ -980,20 +826,7 @@
         resolveAllSaveWaiters();
         return;
       }
-      let frame;
-      if (writeToken) {
-        frame = new Uint8Array(9 + writeToken.length + ct.length);
-        frame[0] = MSG_STATE_AUTH;
-        new DataView(frame.buffer).setBigUint64(1, BigInt(serverVersion), false);
-        frame.set(writeToken, 9);
-        frame.set(ct, 9 + writeToken.length);
-      } else {
-        frame = new Uint8Array(9 + ct.length);
-        frame[0] = MSG_STATE;
-        new DataView(frame.buffer).setBigUint64(1, BigInt(serverVersion), false);
-        frame.set(ct, 9);
-      }
-      ws.send(frame);
+      ws.send(buildSaveFrame(serverVersion, writeToken, ct));
     } catch (err) {
       inFlight = false;
       inFlightText = null;
@@ -1287,7 +1120,6 @@
     initialized = true;
     awaitingPassphrase = true;
     lockState = null;
-    lastLockedEnv = env;
     pendingLockedFrame = { version, peers, env };
     dirty = false;
     inFlight = false;
@@ -1355,17 +1187,14 @@
 
     const inheritNow = Boolean(!remote.lockMeta && parentLockState && !readOnly && !initialized);
     if (remote.lockMeta) {
-      lastLockedEnv = remote.lockMeta;
       lastSyncedLockSalt = remote.lockMeta.salt;
       updateLockBtn();
     } else if (inheritNow) {
       lockState = parentLockState;
-      lastLockedEnv = null;
       lastSyncedLockSalt = "";
       updateLockBtn();
     } else if (lockState && !inFlight && !dirty) {
       lockState = null;
-      lastLockedEnv = null;
       lastSyncedLockSalt = "";
       updateLockBtn();
     } else if (!remote.lockMeta) {
@@ -1412,7 +1241,10 @@
       drawingJson = remoteDrawJson;
       applyTextPreservingCursor(remoteText, false);
       diagramCtrl.render();
-      if (inheritNow) {
+      // Eagerly persist version 1 (registering write_hash) on new editable pads in a pile
+      // so read-only pile viewers cannot claim write ownership before the owner types.
+      const eagerInitWriteHash = Boolean(isPileMode && version === 0 && writeToken && !readOnly);
+      if (inheritNow || eagerInitWriteHash) {
         dirty = true;
         needResave = true;
       }
@@ -2169,152 +2001,6 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function wrapCanvasLine(ctx, text, maxW) {
-    if (!text) return [""];
-    if (ctx.measureText(text).width <= maxW) return [text];
-    const out = [];
-    const tokens = text.split(/(\s+)/);
-    let cur = "";
-    for (const tok of tokens) {
-      if (!tok) continue;
-      if (ctx.measureText(cur + tok).width <= maxW) {
-        cur += tok;
-      } else {
-        if (cur) {
-          out.push(cur);
-          cur = "";
-        }
-        if (ctx.measureText(tok).width <= maxW) {
-          cur = tok;
-        } else {
-          let chunk = "";
-          for (const ch of tok) {
-            if (chunk && ctx.measureText(chunk + ch).width > maxW) {
-              out.push(chunk);
-              chunk = ch;
-            } else {
-              chunk += ch;
-            }
-          }
-          cur = chunk;
-        }
-      }
-    }
-    if (cur || !out.length) out.push(cur);
-    return out;
-  }
-
-  async function saveDocumentAsPng() {
-    syncDocSize();
-    const w = Math.max(320, docSurface.clientWidth || stage.clientWidth || 1024);
-    const h = Math.max(240, docSurface.clientHeight || stage.clientHeight || 768);
-    const scale = Math.min(2, 8192 / Math.max(w, h));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(w * scale));
-    canvas.height = Math.max(1, Math.round(h * scale));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.scale(scale, scale);
-
-    const rootCs = getComputedStyle(document.documentElement);
-    const bg = rootCs.getPropertyValue("--bg").trim() || "#f2eee7";
-    const fg = rootCs.getPropertyValue("--fg").trim() || "#4d4a44";
-    const strokeColors = {
-      default: rootCs.getPropertyValue("--stroke-default").trim() || fg,
-      red: rootCs.getPropertyValue("--stroke-red").trim() || "#dc4c4c",
-      blue: rootCs.getPropertyValue("--stroke-blue").trim() || "#4688e0",
-      green: rootCs.getPropertyValue("--stroke-green").trim() || "#38a156",
-    };
-
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, w, h);
-
-    const edCs = getComputedStyle(editor);
-    const fontSize = parseFloat(edCs.fontSize) || 15;
-    const lineH = parseFloat(edCs.lineHeight) || fontSize * 1.65;
-    const padL = parseFloat(edCs.paddingLeft) || 32;
-    const padR = parseFloat(edCs.paddingRight) || 32;
-    const padT = parseFloat(edCs.paddingTop) || 28;
-    const wrapOn = editor.classList.contains("wrap");
-    const maxTextW = Math.max(60, w - padL - padR);
-
-    ctx.font = edCs.font;
-    ctx.fillStyle = fg;
-    ctx.textBaseline = "top";
-    const yOffset = (lineH - fontSize) / 2;
-    let row = 0;
-    for (const rawLine of editor.value.split("\n")) {
-      const rendered = wrapOn ? wrapCanvasLine(ctx, rawLine, maxTextW) : [rawLine];
-      for (const line of rendered) {
-        if (line) ctx.fillText(line, padL, padT + row * lineH + yOffset);
-        row++;
-      }
-    }
-
-    ctx.lineWidth = 2.1;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    for (const s of drawing.strokes || []) {
-      const pts = s.pts;
-      if (!Array.isArray(pts) || pts.length < 2) continue;
-      const color = strokeColors[s.color] || strokeColors.default;
-      ctx.strokeStyle = color;
-      ctx.beginPath();
-      ctx.moveTo(pts[0][0], pts[0][1]);
-      if (s.kind !== "pen" || pts.length === 2) {
-        const last = pts[pts.length - 1];
-        ctx.lineTo(last[0], last[1]);
-      } else {
-        for (let i = 1; i < pts.length - 1; i++) {
-          const mx = (pts[i][0] + pts[i + 1][0]) / 2;
-          const my = (pts[i][1] + pts[i + 1][1]) / 2;
-          ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
-        }
-        const last = pts[pts.length - 1];
-        ctx.lineTo(last[0], last[1]);
-      }
-      ctx.stroke();
-
-      if (s.kind === "arrow") {
-        const p1 = pts[0];
-        const p2 = pts[pts.length - 1];
-        const ang = Math.atan2(p2[1] - p1[1], p2[0] - p1[0]);
-        const len = 10;
-        ctx.beginPath();
-        ctx.moveTo(p2[0] - len * Math.cos(ang - 0.48), p2[1] - len * Math.sin(ang - 0.48));
-        ctx.lineTo(p2[0], p2[1]);
-        ctx.lineTo(p2[0] - len * Math.cos(ang + 0.48), p2[1] - len * Math.sin(ang + 0.48));
-        ctx.stroke();
-      }
-    }
-
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-    if (!blob) return;
-    const filename = (padId ? "coopad-" + padId.slice(0, 8) : "coopad") + ".png";
-    if (typeof window.showSaveFilePicker === "function") {
-      try {
-        const handle = await window.showSaveFilePicker({
-          suggestedName: filename,
-          types: [{ description: "PNG image", accept: { "image/png": [".png"] } }],
-        });
-        const writable = await handle.createWritable();
-        await writable.write(blob);
-        await writable.close();
-        return;
-      } catch (err) {
-        if (err && err.name === "AbortError") return;
-      }
-    }
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
   function setSaveMenuOpen(open) {
     saveWrap.classList.toggle("open", open);
     saveBtn.classList.toggle("active", open);
@@ -2441,48 +2127,45 @@
     }
   });
 
-  async function copyOrShareUrl(shareUrl, copiedMsg) {
-    const isTouchDevice =
-      (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
-      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
-    if (isTouchDevice && typeof navigator.share === "function") {
-      try {
-        await navigator.share({ title: "coopad", url: shareUrl });
-        if (copiedMsg) showToast(copiedMsg, copyBtn);
-        return;
-      } catch (err) {
-        if (err && err.name === "AbortError") return;
-      }
-    }
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      showToast(copiedMsg || "Pad link copied", copyBtn);
-    } catch (_) {
-      prompt("Copy this private pad URL:", shareUrl);
-    }
+  function copyOrSharePadUrl(shareUrl, copiedMsg) {
+    return sharedCopyOrShareUrl({
+      url: shareUrl,
+      title: "coopad",
+      copiedMsg: copiedMsg || "Pad link copied",
+      showToast,
+      anchorEl: copyBtn,
+      promptLabel: "Copy this private pad URL:",
+    });
   }
 
   async function sharePadLink(mode) {
     if (isViewBlocked() || !padId || !activePadKeyB64) return;
     if (mode === "view" && canShareReadOnly && readKeyB64) {
-      if (serverVersion === 0 && !readOnly && writeToken && connected && initialized) {
+      if (serverVersion === 0 && !readOnly && writeToken) {
+        if (!connected || !initialized || !ws || ws.readyState !== WebSocket.OPEN) {
+          showBanner("Connect online before sharing a view-only link.");
+          return;
+        }
         dirty = true;
-        await flushSave();
+        await drainPendingSave();
+        if (serverVersion === 0) {
+          showBanner("Could not initialize read-only protection — try again.");
+          return;
+        }
       }
       const viewUrl = location.origin + "/" + padId + "#r." + readKeyB64;
-      await copyOrShareUrl(viewUrl, "View-only link copied");
+      await copyOrSharePadUrl(viewUrl, "View-only link copied");
       return;
     }
-    const shareUrl =
-      isPileMode && padId && activePadKeyB64
-        ? location.origin + "/" + padId + "#" + activePadKeyB64
-        : location.href;
+    // Always construct share URLs from the stored activePadKeyB64 rather than location.href
+    // so accidental hash changes can never corrupt shared links.
+    const shareUrl = location.origin + "/" + padId + "#" + activePadKeyB64;
     const msg = readOnly
       ? "View-only link copied"
       : canShareReadOnly
       ? "Edit link copied"
       : "Pad link copied";
-    await copyOrShareUrl(shareUrl, msg);
+    await copyOrSharePadUrl(shareUrl, msg);
   }
 
   copyBtn.addEventListener("click", (ev) => {
@@ -2769,6 +2452,44 @@
       if (isViewBlocked()) return;
       setMarkdownOpen(!mdOpen);
       mdBtn.blur();
+    });
+  }
+
+  function slugifyHeadingText(text) {
+    return String(text || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+      .replace(/\s+/g, "-");
+  }
+
+  if (mdPreviewBody) {
+    // Intercept in-document #anchor clicks inside Markdown preview so they scroll the preview
+    // pane instead of overwriting the E2EE #key fragment in the browser URL bar.
+    mdPreviewBody.addEventListener("click", (ev) => {
+      const link = ev.target && ev.target.closest ? ev.target.closest('a[href^="#"]') : null;
+      if (!link) return;
+      ev.preventDefault();
+      let targetSlug = "";
+      try {
+        targetSlug = decodeURIComponent(link.getAttribute("href").slice(1)).trim().toLowerCase();
+      } catch (_) {
+        targetSlug = link.getAttribute("href").slice(1).trim().toLowerCase();
+      }
+      if (!targetSlug || !mdPreviewScroll) return;
+      const seen = new Map();
+      const headings = mdPreviewBody.querySelectorAll("h1, h2, h3, h4, h5, h6");
+      for (const h of headings) {
+        const base = slugifyHeadingText(h.textContent);
+        if (!base) continue;
+        const n = seen.get(base) || 0;
+        seen.set(base, n + 1);
+        const slug = n === 0 ? base : base + "-" + n;
+        if (slug === targetSlug) {
+          mdPreviewScroll.scrollTo({ top: Math.max(0, h.offsetTop - 16), behavior: "smooth" });
+          break;
+        }
+      }
     });
   }
 
@@ -3405,16 +3126,11 @@
     }
   });
 
-  const EYE_ICON =
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
-  const EYE_OFF_ICON =
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
-
   function setPassVisibility(show) {
     const type = show ? "text" : "password";
     lockPassInput.type = type;
     lockConfirmInput.type = type;
-    lockEyeBtn.innerHTML = show ? EYE_OFF_ICON : EYE_ICON;
+    lockEyeBtn.innerHTML = show ? ICONS.EYE_OFF : ICONS.EYE;
     lockEyeBtn.setAttribute("aria-pressed", String(show));
     lockEyeBtn.title = show ? "Hide passphrase" : "Show passphrase";
     lockEyeBtn.setAttribute("aria-label", lockEyeBtn.title);
@@ -3539,19 +3255,14 @@
       lockPassInput.focus();
     }
   });
-  let lockBackdropDown = false;
-  lockDialog.addEventListener("pointerdown", (e) => {
-    lockBackdropDown = e.target === lockDialog;
-  });
-  lockDialog.addEventListener("click", (e) => {
-    if (lockBackdropDown && e.target === lockDialog && !lockBusy) {
+  bindBackdropClose(lockDialog, () => {
+    if (!lockBusy) {
       if (awaitingPassphrase) {
         if (isPileMode) cancelPadUnlockInPile();
       } else {
         lockDialog.close();
       }
     }
-    lockBackdropDown = false;
   });
   lockEyeBtn.addEventListener("click", () => {
     setPassVisibility(lockPassInput.type === "password");
@@ -3617,7 +3328,6 @@
         const key = await derivePassphraseKey(pass, saltBytes, env.iter);
         const decInner = await decryptLockedEnvelope(env, key);
         lockState = { key, saltB64: env.salt, iter: env.iter };
-        lastLockedEnv = env;
         lastSyncedLockSalt = env.salt;
         awaitingPassphrase = false;
         pendingLockedFrame = null;
@@ -3649,7 +3359,6 @@
   lockRemoveBtn.addEventListener("click", () => {
     if (!lockState || lockBusy) return;
     lockState = null;
-    lastLockedEnv = null;
     updateLockBtn();
     lockDialog.close();
     scheduleSave(true);
@@ -3657,14 +3366,7 @@
 
   aboutBtn.addEventListener("click", () => aboutDialog.showModal());
   aboutClose.addEventListener("click", () => aboutDialog.close());
-  let aboutBackdropDown = false;
-  aboutDialog.addEventListener("pointerdown", (e) => {
-    aboutBackdropDown = e.target === aboutDialog;
-  });
-  aboutDialog.addEventListener("click", (e) => {
-    if (aboutBackdropDown && e.target === aboutDialog) aboutDialog.close();
-    aboutBackdropDown = false;
-  });
+  bindBackdropClose(aboutDialog, () => aboutDialog.close());
 
   let padSwitchSeq = 0;
 
@@ -3691,7 +3393,6 @@
     parentLockState = null;
     awaitingPassphrase = false;
     pendingLockedFrame = null;
-    lastLockedEnv = null;
     lastSyncedLockSalt = "";
     if (lockDialog.open) lockDialog.close();
     if (asciiPreviewState) {
@@ -3820,7 +3521,6 @@
           try {
             const decInner = await decryptLockedEnvelope(env, parentLockState.key);
             lockState = parentLockState;
-            lastLockedEnv = env;
             lastSyncedLockSalt = env.salt;
             awaitingPassphrase = false;
             pendingLockedFrame = null;
@@ -3862,7 +3562,6 @@
       lockState.iter === prevLock.iter
     ) {
       lockState = null;
-      lastLockedEnv = null;
       updateLockBtn();
       dirty = true;
       scheduleSave(true);
@@ -3952,6 +3651,12 @@
 
     padId = pathId;
     activePadKeyB64 = keyB64;
+    // Restore canonical #key immediately if any external or accidental hash navigation occurs.
+    window.addEventListener("hashchange", () => {
+      if (!isPileMode && padId && activePadKeyB64 && location.hash !== "#" + activePadKeyB64) {
+        history.replaceState(null, "", "/" + padId + "#" + activePadKeyB64);
+      }
+    });
     updateMobileShareMenu();
     padIdBytes = enc.encode(padId);
     padIdLockBytes = enc.encode(padId + "|lock");

@@ -1,12 +1,39 @@
 (() => {
   "use strict";
 
-  const MSG_STATE = 0x01;
-  const MSG_PEERS = 0x02;
-  const MSG_ACK = 0x03;
-  const MSG_ERROR = 0x04;
-  const MSG_CONFLICT = 0x05;
-  const MSG_STATE_AUTH = 0x06;
+  const CoopadLock =
+    (typeof globalThis !== "undefined" && globalThis.CoopadLock) ||
+    (typeof window !== "undefined" && window.CoopadLock);
+  const {
+    MSG_STATE,
+    MSG_PEERS,
+    MSG_ACK,
+    MSG_ERROR,
+    MSG_CONFLICT,
+    MSG_STATE_AUTH,
+    MIN_PASSPHRASE_LEN,
+    LOCK_ITER,
+    ICONS,
+    toB64Url,
+    fromB64Url,
+    randomB64Url,
+    isValidId,
+    isValidKeyB64,
+    reorderById: reorderPads,
+    extractLockMeta,
+    derivePassphraseKey,
+    deriveChildReadKeyB64,
+    deriveScopedKeys,
+    aadForKind,
+    encryptOuter,
+    wrapWithLock,
+    decryptEditKeysMap,
+    buildSaveFrame,
+    copyOrShareUrl: sharedCopyOrShareUrl,
+    bindBackdropClose,
+    bindHoldToConfirm,
+  } = CoopadLock;
+
   const DEBOUNCE_MS = 120;
   const DESKTOP_BP = 768;
   const MAX_PAD_TITLE_LEN = 50;
@@ -14,149 +41,17 @@
   const MIN_DRAWER_W = 260;
   const MAX_DRAWER_W = 700;
   const DRAWER_W_KEY = "coopad_pile_w";
-  const MIN_PASSPHRASE_LEN = 20;
-  const LOCK_KDF = "pbkdf2-sha256";
-  const LOCK_ITER = 600000;
   const REMOVE_HOLD_MS = 900;
 
   const enc = new TextEncoder();
   const dec = new TextDecoder();
 
-  function toB64Url(bytes) {
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  function derivePadReadKeyB64(padKeyStr) {
+    return deriveChildReadKeyB64("pad", padKeyStr);
   }
 
-  function fromB64Url(str) {
-    const norm = str.replace(/-/g, "+").replace(/_/g, "/");
-    const pad = norm.length % 4 ? "=".repeat(4 - (norm.length % 4)) : "";
-    const bin = atob(norm + pad);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  }
-
-  function randomB64Url(numBytes) {
-    const buf = new Uint8Array(numBytes);
-    crypto.getRandomValues(buf);
-    return toB64Url(buf);
-  }
-
-  function isValidId(id) {
-    return typeof id === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(id);
-  }
-
-  function isValidRawKeyB64(keyB64) {
-    if (typeof keyB64 !== "string" || !/^[A-Za-z0-9_-]{43,44}$/.test(keyB64)) {
-      return false;
-    }
-    try {
-      return fromB64Url(keyB64).length === 32;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function isValidKeyB64(keyStr) {
-    if (typeof keyStr !== "string") return false;
-    if (keyStr.startsWith("e.") || keyStr.startsWith("r.")) {
-      return isValidRawKeyB64(keyStr.slice(2));
-    }
-    return isValidRawKeyB64(keyStr);
-  }
-
-  async function sha256Labeled(label, rawBytes) {
-    const prefix = enc.encode(label);
-    const data = new Uint8Array(prefix.length + rawBytes.length);
-    data.set(prefix, 0);
-    data.set(rawBytes, prefix.length);
-    return new Uint8Array(await crypto.subtle.digest("SHA-256", data));
-  }
-
-  async function derivePadReadKeyB64(padKeyStr) {
-    if (typeof padKeyStr !== "string") return "";
-    if (padKeyStr.startsWith("e.")) {
-      const seedBytes = fromB64Url(padKeyStr.slice(2));
-      if (seedBytes.length !== 32) return "";
-      const readKeyBytes = await sha256Labeled("coopad:read:", seedBytes);
-      return "r." + toB64Url(readKeyBytes);
-    }
-    if (padKeyStr.startsWith("r.") && isValidRawKeyB64(padKeyStr.slice(2))) {
-      return padKeyStr;
-    }
-    // Legacy raw pad keys have no server-enforced read-only key; never leak them to view-only piles.
-    return "";
-  }
-
-  async function derivePileKeys(keyStr) {
-    if (typeof keyStr !== "string" || !keyStr) throw new Error("missing key");
-    if (keyStr.startsWith("e.")) {
-      const seedBytes = fromB64Url(keyStr.slice(2));
-      if (seedBytes.length !== 32) throw new Error("wrong key length");
-      const readKeyBytes = await sha256Labeled("coopad:pile-read:", seedBytes);
-      const editKeyBytes = await sha256Labeled("coopad:pile-edit:", seedBytes);
-      const tokenBytes = await sha256Labeled("coopad:pile-write:", seedBytes);
-      const readKey = await crypto.subtle.importKey(
-        "raw",
-        readKeyBytes,
-        { name: "AES-GCM" },
-        false,
-        ["encrypt", "decrypt"]
-      );
-      const editKey = await crypto.subtle.importKey(
-        "raw",
-        editKeyBytes,
-        { name: "AES-GCM" },
-        false,
-        ["encrypt", "decrypt"]
-      );
-      return {
-        readKey,
-        editKey,
-        readKeyB64: toB64Url(readKeyBytes),
-        writeToken: tokenBytes,
-        readOnly: false,
-        canShareReadOnly: true,
-      };
-    }
-    if (keyStr.startsWith("r.")) {
-      const rawKey = keyStr.slice(2);
-      const readKeyBytes = fromB64Url(rawKey);
-      if (readKeyBytes.length !== 32) throw new Error("wrong key length");
-      const readKey = await crypto.subtle.importKey(
-        "raw",
-        readKeyBytes,
-        { name: "AES-GCM" },
-        false,
-        ["decrypt"]
-      );
-      return {
-        readKey,
-        editKey: null,
-        readKeyB64: rawKey,
-        writeToken: null,
-        readOnly: true,
-        canShareReadOnly: false,
-      };
-    }
-    const keyBytes = fromB64Url(keyStr);
-    if (keyBytes.length !== 32) throw new Error("wrong key length");
-    const readKey = await crypto.subtle.importKey(
-      "raw",
-      keyBytes,
-      { name: "AES-GCM" },
-      false,
-      ["encrypt", "decrypt"]
-    );
-    return {
-      readKey,
-      editKey: null,
-      readKeyB64: "",
-      writeToken: null,
-      readOnly: false,
-      canShareReadOnly: false,
-    };
+  function derivePileKeys(keyStr) {
+    return deriveScopedKeys("pile", keyStr);
   }
 
   function parseCoopadUrl(raw) {
@@ -204,21 +99,6 @@
     return {
       pads: pile.pads.map((p) => ({ id: p.id, k: p.k, t: p.t })),
     };
-  }
-
-  function reorderPads(pads, fromId, toId, after) {
-    if (!Array.isArray(pads) || !fromId || !toId || fromId === toId) return null;
-    const fromIdx = pads.findIndex((p) => p.id === fromId);
-    const toIdx = pads.findIndex((p) => p.id === toId);
-    if (fromIdx === -1 || toIdx === -1) return null;
-    const next = pads.slice();
-    const [moved] = next.splice(fromIdx, 1);
-    let insertIdx = next.findIndex((p) => p.id === toId);
-    if (insertIdx === -1) return null;
-    if (after) insertIdx += 1;
-    if (insertIdx === fromIdx) return null;
-    next.splice(insertIdx, 0, moved);
-    return next;
   }
 
   function mergePileThreeWay(base, local, remote) {
@@ -282,44 +162,9 @@
     return { pads: merged };
   }
 
-  async function derivePassphraseKey(passphrase, saltBytes, iter) {
-    const baseKey = await crypto.subtle.importKey(
-      "raw",
-      enc.encode(passphrase),
-      "PBKDF2",
-      false,
-      ["deriveKey"]
-    );
-    return crypto.subtle.deriveKey(
-      { name: "PBKDF2", salt: saltBytes, iterations: iter, hash: "SHA-256" },
-      baseKey,
-      { name: "AES-GCM", length: 256 },
-      false,
-      ["encrypt", "decrypt"]
-    );
-  }
-
-  function extractLockMeta(obj) {
-    const m = obj && obj.lock && typeof obj.lock === "object" ? obj.lock : null;
-    if (
-      m &&
-      m.kdf === LOCK_KDF &&
-      typeof m.salt === "string" &&
-      typeof m.iv === "string" &&
-      typeof m.ct === "string" &&
-      Number.isInteger(m.iter) &&
-      m.iter >= 100000 &&
-      m.iter <= 5000000
-    ) {
-      return m;
-    }
-    return null;
-  }
-
   async function encryptPilePayload(pile, key, pileId, activeLock = null, editKey = null) {
-    const iv = new Uint8Array(12);
-    crypto.getRandomValues(iv);
     const clean = sanitizePile(pile);
+    const aads = aadForKind("pile", pileId);
     let body;
     if (editKey) {
       const viewPads = [];
@@ -335,7 +180,7 @@
       crypto.getRandomValues(editIv);
       const editCt = new Uint8Array(
         await crypto.subtle.encrypt(
-          { name: "AES-GCM", iv: editIv, additionalData: enc.encode("pile-edit|" + pileId) },
+          { name: "AES-GCM", iv: editIv, additionalData: aads.edit },
           editKey,
           enc.encode(JSON.stringify({ keys: editKeys }))
         )
@@ -348,64 +193,13 @@
     } else {
       body = { pads: clean.pads };
     }
-    let env = body;
-    if (activeLock && activeLock.key && activeLock.saltB64) {
-      const innerIv = new Uint8Array(12);
-      crypto.getRandomValues(innerIv);
-      const innerCt = new Uint8Array(
-        await crypto.subtle.encrypt(
-          { name: "AES-GCM", iv: innerIv, additionalData: enc.encode("pile-lock|" + pileId) },
-          activeLock.key,
-          enc.encode(JSON.stringify(body))
-        )
-      );
-      env = {
-        lock: {
-          kdf: LOCK_KDF,
-          iter: activeLock.iter,
-          salt: activeLock.saltB64,
-          iv: toB64Url(innerIv),
-          ct: toB64Url(innerCt),
-        },
-      };
-    }
-    const payload = enc.encode(JSON.stringify(env));
-    const ct = new Uint8Array(
-      await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv, additionalData: enc.encode("pile|" + pileId) },
-        key,
-        payload
-      )
-    );
-    const out = new Uint8Array(12 + ct.length);
-    out.set(iv, 0);
-    out.set(ct, 12);
-    return out;
+    const { env } = await wrapWithLock(body, activeLock, aads.lock);
+    return encryptOuter(env, key, aads.outer);
   }
 
   async function unpackPileBody(parsed, pileId, editKey = null) {
     if (parsed && parsed.v === 2 && Array.isArray(parsed.pads)) {
-      let editKeys = null;
-      if (
-        editKey &&
-        parsed.editBox &&
-        typeof parsed.editBox.iv === "string" &&
-        typeof parsed.editBox.ct === "string"
-      ) {
-        const editIv = fromB64Url(parsed.editBox.iv);
-        const editCt = fromB64Url(parsed.editBox.ct);
-        if (editIv.length === 12 && editCt.length >= 16) {
-          const editPlain = await crypto.subtle.decrypt(
-            { name: "AES-GCM", iv: editIv, additionalData: enc.encode("pile-edit|" + pileId) },
-            editKey,
-            editCt
-          );
-          const editObj = JSON.parse(dec.decode(editPlain));
-          if (editObj && editObj.keys && typeof editObj.keys === "object") {
-            editKeys = editObj.keys;
-          }
-        }
-      }
+      const editKeys = await decryptEditKeysMap(parsed.editBox, editKey, aadForKind("pile", pileId).edit);
       const pads = [];
       for (const vp of parsed.pads) {
         if (!vp || typeof vp !== "object") continue;
@@ -496,6 +290,7 @@
   document.title = "coopad/pile";
 
   let pileId = "";
+  let pileKeyB64 = "";
   let pileKey = null;
   let pileEditKey = null;
   let pileReadKeyB64 = "";
@@ -530,7 +325,6 @@
   let activePadId = "";
   let editingPadId = "";
   let draggedPadId = "";
-  let pendingRemovePadId = "";
 
   // Build mobile open-drawer pill (visible only on narrow screens when viewing a pad)
   const mobileOpenBtn = document.createElement("button");
@@ -739,23 +533,15 @@
   const pileLockManageCancelBtn = document.getElementById("pile-lock-manage-cancel-btn");
   const pileLockRemoveBtn = document.getElementById("pile-lock-remove-btn");
 
-  const UNLOCK_ICON =
-    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>';
-  const LOCK_ICON =
-    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
-  const SUN_ICON =
-    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
-  const MOON_ICON =
-    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
-  const EYE_ICON = pileLockEyeBtn.innerHTML;
-  const EYE_OFF_ICON =
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
-  const GRIP_ICON =
-    '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.8"/><circle cx="15" cy="6" r="1.8"/><circle cx="9" cy="12" r="1.8"/><circle cx="15" cy="12" r="1.8"/><circle cx="9" cy="18" r="1.8"/><circle cx="15" cy="18" r="1.8"/></svg>';
-  const EDIT_ICON =
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
-  const DEL_ICON =
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+  const UNLOCK_ICON = ICONS.LOCK_OPEN;
+  const LOCK_ICON = ICONS.LOCK_CLOSED;
+  const SUN_ICON = ICONS.SUN;
+  const MOON_ICON = ICONS.MOON;
+  const EYE_ICON = ICONS.EYE;
+  const EYE_OFF_ICON = ICONS.EYE_OFF;
+  const GRIP_ICON = ICONS.GRIP;
+  const EDIT_ICON = ICONS.EDIT;
+  const DEL_ICON = ICONS.DEL;
 
   function isPileBlocked() {
     return pileLocked || pileAwaitingPassphrase || pileReadOnly;
@@ -903,15 +689,10 @@
       pileLockPassInput.focus();
     }
   });
-  let pileLockBackdropDown = false;
-  pileLockDialog.addEventListener("pointerdown", (e) => {
-    pileLockBackdropDown = e.target === pileLockDialog;
-  });
-  pileLockDialog.addEventListener("click", (e) => {
-    if (pileLockBackdropDown && e.target === pileLockDialog && !pileAwaitingPassphrase && !pileLockBusy) {
+  bindBackdropClose(pileLockDialog, () => {
+    if (!pileAwaitingPassphrase && !pileLockBusy) {
       pileLockDialog.close();
     }
-    pileLockBackdropDown = false;
   });
   pileLockEyeBtn.addEventListener("click", () => {
     setPilePassVisibility(pileLockPassInput.type === "password");
@@ -933,7 +714,10 @@
     window.CoopadLock.registerParentResponder((msg) => {
       if (!pileLockState || !pileInitialized || pileAwaitingPassphrase) return null;
       if (msg.kind === "pad") {
-        const owns = Boolean(msg.id && pileData.pads.some((p) => p.id === msg.id));
+        // Only propagate lock to editable child pads, never read-only (#r.) references.
+        const owns = Boolean(
+          msg.id && pileData.pads.some((p) => p.id === msg.id && !p.k.startsWith("r."))
+        );
         const sameSalt = Boolean(msg.saltB64 && msg.saltB64 === pileLockState.saltB64);
         if (owns || sameSalt) return pileLockState;
       }
@@ -1397,79 +1181,26 @@
     }
   }
 
-  let removeHoldTimer = null;
-
-  function cancelRemoveHold() {
-    if (removeHoldTimer) {
-      clearTimeout(removeHoldTimer);
-      removeHoldTimer = null;
-    }
-    pileRemoveConfirmBtn.classList.remove("holding");
-  }
-
-  function startRemoveHold() {
-    if (!pendingRemovePadId || removeHoldTimer) return;
-    pileRemoveConfirmBtn.classList.add("holding");
-    removeHoldTimer = setTimeout(() => {
-      removeHoldTimer = null;
-      const id = pendingRemovePadId;
-      closeRemoveDialog();
-      if (id) removePad(id);
-    }, REMOVE_HOLD_MS);
-  }
+  const removeConfirmCtrl = bindHoldToConfirm({
+    dialogEl: pileRemoveDialog,
+    closeBtn: pileRemoveClose,
+    cancelBtn: pileRemoveCancelBtn,
+    confirmBtn: pileRemoveConfirmBtn,
+    holdMs: REMOVE_HOLD_MS,
+    onConfirm: (id) => {
+      void removePad(id);
+    },
+  });
 
   function closeRemoveDialog() {
-    cancelRemoveHold();
-    pendingRemovePadId = "";
-    if (pileRemoveDialog.open) pileRemoveDialog.close();
+    removeConfirmCtrl.close();
   }
 
   function confirmRemovePad(id) {
     if (isPileBlocked()) return;
     if (!pileData.pads.some((p) => p.id === id)) return;
-    cancelRemoveHold();
-    pendingRemovePadId = id;
-    if (!pileRemoveDialog.open) pileRemoveDialog.showModal();
-    pileRemoveCancelBtn.focus();
+    removeConfirmCtrl.open(id);
   }
-
-  pileRemoveClose.addEventListener("click", closeRemoveDialog);
-  pileRemoveCancelBtn.addEventListener("click", closeRemoveDialog);
-  pileRemoveDialog.addEventListener("close", () => {
-    cancelRemoveHold();
-    pendingRemovePadId = "";
-  });
-  let pileRemoveBackdropDown = false;
-  pileRemoveDialog.addEventListener("pointerdown", (e) => {
-    pileRemoveBackdropDown = e.target === pileRemoveDialog;
-  });
-  pileRemoveDialog.addEventListener("click", (e) => {
-    if (pileRemoveBackdropDown && e.target === pileRemoveDialog) {
-      closeRemoveDialog();
-    }
-    pileRemoveBackdropDown = false;
-  });
-  pileRemoveConfirmBtn.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    startRemoveHold();
-  });
-  pileRemoveConfirmBtn.addEventListener("pointerup", cancelRemoveHold);
-  pileRemoveConfirmBtn.addEventListener("pointerleave", cancelRemoveHold);
-  pileRemoveConfirmBtn.addEventListener("pointercancel", cancelRemoveHold);
-  pileRemoveConfirmBtn.addEventListener("blur", cancelRemoveHold);
-  pileRemoveConfirmBtn.addEventListener("contextmenu", (e) => e.preventDefault());
-  pileRemoveConfirmBtn.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      if (!e.repeat) startRemoveHold();
-    }
-  });
-  pileRemoveConfirmBtn.addEventListener("keyup", (e) => {
-    if (e.key === "Enter" || e.key === " ") cancelRemoveHold();
-  });
-  window.addEventListener("pointerup", cancelRemoveHold);
-  window.addEventListener("pointercancel", cancelRemoveHold);
 
   async function removePad(id) {
     if (isPileBlocked()) return;
@@ -1678,43 +1409,91 @@
     }
   });
 
-  async function copyOrSharePileUrl(shareUrl, copiedMsg) {
-    const isTouchDevice =
-      (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
-      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
-    if (isTouchDevice && typeof navigator.share === "function") {
-      try {
-        await navigator.share({ title: "coopad pile", url: shareUrl });
-        if (copiedMsg && editorApi.showToast) editorApi.showToast(copiedMsg, copyPileBtn);
-        return;
-      } catch (err) {
-        if (err && err.name === "AbortError") return;
-      }
+  let pileSaveWaiters = [];
+
+  function resolvePileSaveWaiters() {
+    if (!pileSaveWaiters.length) return;
+    const list = pileSaveWaiters;
+    pileSaveWaiters = [];
+    for (const fn of list) fn();
+  }
+
+  function checkPileSaveSettled() {
+    if (!pileSaveWaiters.length) return;
+    if (isPileBlocked() || !pileConnected || !pileInitialized || !pileWs || pileWs.readyState !== WebSocket.OPEN) {
+      resolvePileSaveWaiters();
+      return;
     }
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      if (editorApi.showToast) editorApi.showToast(copiedMsg || "Pile link copied", copyPileBtn);
-    } catch (_) {
-      prompt("Copy this private pile URL:", shareUrl);
+    if (!pileInFlight && !pileDirty && pileDataJson === lastSyncedPileJson && currentPileLockSalt() === pileLastSyncedLockSalt) {
+      resolvePileSaveWaiters();
     }
   }
 
+  async function drainPendingPileSave() {
+    if (pileSaveTimer) {
+      clearTimeout(pileSaveTimer);
+      pileSaveTimer = null;
+    }
+    if (!pileId || isPileBlocked() || !pileConnected || !pileInitialized || !pileWs || pileWs.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    if (!pileInFlight && (pileDirty || pileDataJson !== lastSyncedPileJson || currentPileLockSalt() !== pileLastSyncedLockSalt)) {
+      await flushPileSave();
+    }
+    if (!pileInFlight && !pileDirty && pileDataJson === lastSyncedPileJson && currentPileLockSalt() === pileLastSyncedLockSalt) {
+      return;
+    }
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, 1500);
+      pileSaveWaiters.push(finish);
+      checkPileSaveSettled();
+    });
+  }
+
+  function copyOrSharePileUrl(shareUrl, copiedMsg) {
+    return sharedCopyOrShareUrl({
+      url: shareUrl,
+      title: "coopad pile",
+      copiedMsg: copiedMsg || "Pile link copied",
+      showToast: editorApi.showToast || null,
+      anchorEl: copyPileBtn,
+      promptLabel: "Copy this private pile URL:",
+    });
+  }
+
   async function sharePileLink(mode) {
+    if (!pileId || !pileKeyB64) return;
     if (mode === "view" && pileCanShareReadOnly && pileReadKeyB64) {
-      if (pileVersion === 0 && !pileReadOnly && pileWriteToken && pileConnected && pileInitialized) {
+      if (pileVersion === 0 && !pileReadOnly && pileWriteToken) {
+        if (!pileConnected || !pileInitialized || !pileWs || pileWs.readyState !== WebSocket.OPEN) {
+          showBanner("Connect online before sharing a view-only pile link.");
+          return;
+        }
         pileDirty = true;
-        await flushPileSave();
+        await drainPendingPileSave();
+        if (pileVersion === 0) {
+          showBanner("Could not initialize read-only protection — try again.");
+          return;
+        }
       }
       const viewUrl = location.origin + "/pile/" + pileId + "#r." + pileReadKeyB64;
       await copyOrSharePileUrl(viewUrl, "View-only pile link copied");
       return;
     }
+    const shareUrl = location.origin + "/pile/" + pileId + "#" + pileKeyB64;
     const msg = pileReadOnly
       ? "View-only pile link copied"
       : pileCanShareReadOnly
       ? "Pile edit link copied"
       : "Pile link copied";
-    await copyOrSharePileUrl(location.href, msg);
+    await copyOrSharePileUrl(shareUrl, msg);
   }
 
   copyPileBtn.addEventListener("click", (ev) => {
@@ -1764,12 +1543,16 @@
       pileSaveTimer = null;
     }
     if (isPileBlocked() || !pileConnected || !pileInitialized || !pileWs || pileWs.readyState !== WebSocket.OPEN) {
+      checkPileSaveSettled();
       return;
     }
     if (pileInFlight) return;
     const lockSaltSnap = currentPileLockSalt();
     const lockSnap = pileLockState;
-    if (pileDataJson === lastSyncedPileJson && lockSaltSnap === pileLastSyncedLockSalt && !pileDirty) return;
+    if (pileDataJson === lastSyncedPileJson && lockSaltSnap === pileLastSyncedLockSalt && !pileDirty) {
+      checkPileSaveSettled();
+      return;
+    }
 
     const snap = clonePile(pileData);
     const snapJson = JSON.stringify(snap);
@@ -1787,22 +1570,10 @@
         pileInFlightJson = null;
         pileInFlightLockSalt = "";
         pileDirty = true;
+        resolvePileSaveWaiters();
         return;
       }
-      let frame;
-      if (pileWriteToken) {
-        frame = new Uint8Array(9 + pileWriteToken.length + ct.length);
-        frame[0] = MSG_STATE_AUTH;
-        new DataView(frame.buffer).setBigUint64(1, BigInt(pileVersion), false);
-        frame.set(pileWriteToken, 9);
-        frame.set(ct, 9 + pileWriteToken.length);
-      } else {
-        frame = new Uint8Array(9 + ct.length);
-        frame[0] = MSG_STATE;
-        new DataView(frame.buffer).setBigUint64(1, BigInt(pileVersion), false);
-        frame.set(ct, 9);
-      }
-      pileWs.send(frame);
+      pileWs.send(buildSaveFrame(pileVersion, pileWriteToken, ct));
     } catch (err) {
       pileInFlight = false;
       pileInFlightSnap = null;
@@ -1810,6 +1581,7 @@
       pileInFlightLockSalt = "";
       pileDirty = true;
       showBanner("Pile encryption error: " + err.message);
+      resolvePileSaveWaiters();
     }
   }
 
@@ -2058,6 +1830,7 @@
         pileDirty = true;
       }
       setPileStatus("Offline");
+      resolvePileSaveWaiters();
       schedulePileReconnect();
     };
 
@@ -2093,6 +1866,8 @@
         pileInFlightLockSalt = "";
         if (pileDirty || pileDataJson !== lastSyncedPileJson || currentPileLockSalt() !== pileLastSyncedLockSalt) {
           flushPileSave();
+        } else {
+          checkPileSaveSettled();
         }
       } else if (type === MSG_CONFLICT && buf.length >= 29) {
         const version = Number(view.getBigUint64(1, false));
@@ -2112,6 +1887,7 @@
         pileInFlightJson = null;
         pileInFlightLockSalt = "";
         showBanner("Pile error: " + dec.decode(buf.slice(1)));
+        resolvePileSaveWaiters();
       }
     };
   }
@@ -2153,6 +1929,12 @@
     }
 
     pileId = pathId;
+    pileKeyB64 = keyB64;
+    window.addEventListener("hashchange", () => {
+      if (pileId && pileKeyB64 && location.hash !== "#" + pileKeyB64) {
+        history.replaceState(null, "", "/pile/" + pileId + "#" + pileKeyB64);
+      }
+    });
     document.body.classList.toggle("pile-read-only", pileReadOnly);
     if (pileRoBadgeEl) pileRoBadgeEl.hidden = !pileReadOnly;
     if (window.innerWidth >= DESKTOP_BP) applyDrawerWidth(drawerPreferredW, false);

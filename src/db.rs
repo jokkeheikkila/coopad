@@ -3,6 +3,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{backup::Backup, params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use sha1::{Digest, Sha1};
+
+use crate::guard::{ct_eq, sha256};
 
 pub const DEFAULT_MAX_DB_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -11,6 +14,16 @@ pub enum StoreTable {
     Pads,
     Piles,
     Boxes,
+}
+
+impl StoreTable {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pads => "pads",
+            Self::Piles => "piles",
+            Self::Boxes => "boxes",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -110,42 +123,27 @@ impl Db {
             PRAGMA cache_size = -2000;
             PRAGMA temp_store = MEMORY;
 
-            CREATE TABLE IF NOT EXISTS pads (
-                id               TEXT PRIMARY KEY,
-                version          INTEGER NOT NULL,
-                ciphertext       BLOB NOT NULL,
-                created_at       INTEGER NOT NULL,
-                updated_at       INTEGER NOT NULL,
-                last_accessed_at INTEGER NOT NULL,
-                write_hash       BLOB
-            ) WITHOUT ROWID;
-
-            CREATE TABLE IF NOT EXISTS piles (
-                id               TEXT PRIMARY KEY,
-                version          INTEGER NOT NULL,
-                ciphertext       BLOB NOT NULL,
-                created_at       INTEGER NOT NULL,
-                updated_at       INTEGER NOT NULL,
-                last_accessed_at INTEGER NOT NULL,
-                write_hash       BLOB
-            ) WITHOUT ROWID;
-
-            CREATE TABLE IF NOT EXISTS boxes (
-                id               TEXT PRIMARY KEY,
-                version          INTEGER NOT NULL,
-                ciphertext       BLOB NOT NULL,
-                created_at       INTEGER NOT NULL,
-                updated_at       INTEGER NOT NULL,
-                last_accessed_at INTEGER NOT NULL,
-                write_hash       BLOB
-            ) WITHOUT ROWID;
-
             CREATE TABLE IF NOT EXISTS server_meta (
                 key   TEXT PRIMARY KEY,
                 value BLOB NOT NULL
             ) WITHOUT ROWID;
             ",
         )?;
+        for table in [StoreTable::Pads, StoreTable::Piles, StoreTable::Boxes] {
+            let sql = format!(
+                "CREATE TABLE IF NOT EXISTS {} (
+                    id               TEXT PRIMARY KEY,
+                    version          INTEGER NOT NULL,
+                    ciphertext       BLOB NOT NULL,
+                    created_at       INTEGER NOT NULL,
+                    updated_at       INTEGER NOT NULL,
+                    last_accessed_at INTEGER NOT NULL,
+                    write_hash       BLOB
+                ) WITHOUT ROWID;",
+                table.as_str()
+            );
+            conn.execute_batch(&sql)?;
+        }
 
         if max_db_bytes > 0 {
             let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
@@ -260,30 +258,17 @@ impl Db {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        let sql = match table {
-            StoreTable::Pads => {
-                "UPDATE pads
-                 SET last_accessed_at = ?2
-                 WHERE id = ?1
-                 RETURNING version, created_at, updated_at, ciphertext"
-            }
-            StoreTable::Piles => {
-                "UPDATE piles
-                 SET last_accessed_at = ?2
-                 WHERE id = ?1
-                 RETURNING version, created_at, updated_at, ciphertext"
-            }
-            StoreTable::Boxes => {
-                "UPDATE boxes
-                 SET last_accessed_at = ?2
-                 WHERE id = ?1
-                 RETURNING version, created_at, updated_at, ciphertext"
-            }
-        };
+        let sql = format!(
+            "UPDATE {}
+             SET last_accessed_at = ?2
+             WHERE id = ?1
+             RETURNING version, created_at, updated_at, ciphertext",
+            table.as_str()
+        );
 
         tokio::task::spawn_blocking(move || {
             let guard = conn.lock().expect("sqlite mutex poisoned");
-            let mut stmt = guard.prepare_cached(sql)?;
+            let mut stmt = guard.prepare_cached(&sql)?;
             let row = stmt
                 .query_row(params![&id, now], |r| {
                     let version: i64 = r.get(0)?;
@@ -315,33 +300,13 @@ impl Db {
             .await
     }
 
-    pub async fn save_pile(
-        &self,
-        id: String,
-        expected_version: u64,
-        ciphertext: Vec<u8>,
-    ) -> Result<SaveOutcome, DbError> {
-        self.save_record(StoreTable::Piles, id, expected_version, ciphertext, None)
-            .await
-    }
-
-    pub async fn save_box(
-        &self,
-        id: String,
-        expected_version: u64,
-        ciphertext: Vec<u8>,
-    ) -> Result<SaveOutcome, DbError> {
-        self.save_record(StoreTable::Boxes, id, expected_version, ciphertext, None)
-            .await
-    }
-
     pub async fn save_record(
         &self,
         table: StoreTable,
         id: String,
         expected_version: u64,
         ciphertext: Vec<u8>,
-        write_hash: Option<[u8; 20]>,
+        write_token: Option<[u8; 32]>,
     ) -> Result<SaveOutcome, DbError> {
         let conn = Arc::clone(&self.conn);
         let now_u64 = SystemTime::now()
@@ -349,38 +314,27 @@ impl Db {
             .unwrap_or_default()
             .as_secs();
         let now = now_u64 as i64;
-        let (select_sql, insert_sql, update_sql) = match table {
-            StoreTable::Pads => (
-                "SELECT version, created_at, updated_at, ciphertext, write_hash FROM pads WHERE id = ?1",
-                "INSERT INTO pads (id, version, ciphertext, created_at, updated_at, last_accessed_at, write_hash)
-                 VALUES (?1, 1, ?2, ?3, ?3, ?3, ?4)",
-                "UPDATE pads
-                 SET version = ?2, ciphertext = ?3, updated_at = ?4
-                 WHERE id = ?1",
-            ),
-            StoreTable::Piles => (
-                "SELECT version, created_at, updated_at, ciphertext, write_hash FROM piles WHERE id = ?1",
-                "INSERT INTO piles (id, version, ciphertext, created_at, updated_at, last_accessed_at, write_hash)
-                 VALUES (?1, 1, ?2, ?3, ?3, ?3, ?4)",
-                "UPDATE piles
-                 SET version = ?2, ciphertext = ?3, updated_at = ?4
-                 WHERE id = ?1",
-            ),
-            StoreTable::Boxes => (
-                "SELECT version, created_at, updated_at, ciphertext, write_hash FROM boxes WHERE id = ?1",
-                "INSERT INTO boxes (id, version, ciphertext, created_at, updated_at, last_accessed_at, write_hash)
-                 VALUES (?1, 1, ?2, ?3, ?3, ?3, ?4)",
-                "UPDATE boxes
-                 SET version = ?2, ciphertext = ?3, updated_at = ?4
-                 WHERE id = ?1",
-            ),
-        };
+        let tbl = table.as_str();
+        let select_sql = format!(
+            "SELECT version, created_at, updated_at, ciphertext, write_hash FROM {tbl} WHERE id = ?1"
+        );
+        let insert_sql = format!(
+            "INSERT INTO {tbl} (id, version, ciphertext, created_at, updated_at, last_accessed_at, write_hash)
+             VALUES (?1, 1, ?2, ?3, ?3, ?3, ?4)"
+        );
+        let update_sql = format!(
+            "UPDATE {tbl}
+             SET version = ?2, ciphertext = ?3, updated_at = ?4, write_hash = COALESCE(?5, write_hash)
+             WHERE id = ?1"
+        );
+
+        let token_sha256 = write_token.as_ref().map(|t| sha256(t));
 
         tokio::task::spawn_blocking(move || {
             let mut guard = conn.lock().expect("sqlite mutex poisoned");
             let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let existing: Option<(PadRecord, Option<Vec<u8>>)> = {
-                let mut stmt = tx.prepare_cached(select_sql)?;
+                let mut stmt = tx.prepare_cached(&select_sql)?;
                 stmt.query_row(params![&id], |r| {
                     let version: i64 = r.get(0)?;
                     let created_at: i64 = r.get(1)?;
@@ -410,8 +364,8 @@ impl Db {
                             ciphertext: Vec::new(),
                         }
                     } else {
-                        let mut stmt = tx.prepare_cached(insert_sql)?;
-                        let wh_slice: Option<&[u8]> = write_hash.as_ref().map(|h| h.as_slice());
+                        let mut stmt = tx.prepare_cached(&insert_sql)?;
+                        let wh_slice: Option<&[u8]> = token_sha256.as_ref().map(|h| h.as_slice());
                         stmt.execute(params![&id, ciphertext, now, wh_slice])?;
                         SaveOutcome::Saved {
                             version: 1,
@@ -421,14 +375,17 @@ impl Db {
                     }
                 }
                 Some((rec, stored_wh)) => {
+                    let mut migrated_wh: Option<[u8; 32]> = None;
                     if let Some(expected_wh) = stored_wh {
-                        let authorized = match write_hash {
-                            Some(ref provided) if expected_wh.len() == provided.len() => {
-                                let mut diff = 0u8;
-                                for (a, b) in expected_wh.iter().zip(provided.iter()) {
-                                    diff |= a ^ b;
+                        let authorized = match (expected_wh.len(), write_token.as_ref(), token_sha256.as_ref()) {
+                            (32, _, Some(sha256_digest)) => ct_eq(&expected_wh, sha256_digest),
+                            (20, Some(raw_tok), Some(sha256_digest)) => {
+                                let legacy_sha1 = Sha1::digest(raw_tok);
+                                let ok = ct_eq(&expected_wh, &legacy_sha1);
+                                if ok {
+                                    migrated_wh = Some(*sha256_digest);
                                 }
-                                diff == 0
+                                ok
                             }
                             _ => false,
                         };
@@ -445,8 +402,9 @@ impl Db {
                         }
                     } else {
                         let new_version = rec.version + 1;
-                        let mut stmt = tx.prepare_cached(update_sql)?;
-                        stmt.execute(params![&id, new_version as i64, ciphertext, now])?;
+                        let mut stmt = tx.prepare_cached(&update_sql)?;
+                        let upgrade_slice: Option<&[u8]> = migrated_wh.as_ref().map(|h| h.as_slice());
+                        stmt.execute(params![&id, new_version as i64, ciphertext, now, upgrade_slice])?;
                         SaveOutcome::Saved {
                             version: new_version,
                             created_at: rec.created_at,
@@ -465,6 +423,7 @@ impl Db {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbStats {
     pub pad_count: u64,
+    pub pad_total_ciphertext_bytes: u64,
     pub pile_count: u64,
     pub pile_total_ciphertext_bytes: u64,
     pub box_count: u64,
@@ -592,13 +551,17 @@ pub fn database_stats(path: &Path) -> Result<DbStats, DbError> {
     let wal_file_bytes = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
 
     let ps = page_size.max(0) as u64;
+    let pad_total = total_bytes.max(0) as u64;
+    let pile_total = pile_total_bytes.max(0) as u64;
+    let box_total = box_total_bytes.max(0) as u64;
     Ok(DbStats {
         pad_count: pad_count.max(0) as u64,
+        pad_total_ciphertext_bytes: pad_total,
         pile_count: pile_count.max(0) as u64,
-        pile_total_ciphertext_bytes: pile_total_bytes.max(0) as u64,
+        pile_total_ciphertext_bytes: pile_total,
         box_count: box_count.max(0) as u64,
-        box_total_ciphertext_bytes: box_total_bytes.max(0) as u64,
-        total_ciphertext_bytes: total_bytes.max(0) as u64,
+        box_total_ciphertext_bytes: box_total,
+        total_ciphertext_bytes: pad_total.saturating_add(pile_total).saturating_add(box_total),
         avg_ciphertext_bytes: avg_bytes.max(0.0).round() as u64,
         min_ciphertext_bytes: min_bytes.max(0) as u64,
         max_ciphertext_bytes: max_bytes.max(0) as u64,

@@ -31,8 +31,11 @@ new Function(boxJs);
   assert.deepEqual(dups, [], `Duplicate function names in app.js: ${dups.join(", ")}`);
 }
 
-// Load CoopadAscii and CoopadDiagrams directly from static/ascii.js & static/diagrams.js.
+// Load CoopadLock, CoopadAscii, and CoopadDiagrams directly from static modules.
 const stubWindow = {};
+new Function("window", "crypto", lockJs)(stubWindow, webcrypto);
+const sharedLock = stubWindow.CoopadLock;
+assert.ok(sharedLock);
 new Function("window", asciiJs)(stubWindow);
 const ascii = stubWindow.CoopadAscii;
 assert.ok(ascii);
@@ -43,19 +46,25 @@ const diagHelpers = stubWindow.CoopadDiagrams;
 const helpers = new Function(
   "crypto",
   "diagHelpers",
+  "CoopadLock",
   `
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   const { sanitizeDrawing } = diagHelpers;
-  const LOCK_KDF = "pbkdf2-sha256";
-  const LOCK_ITER = 600000;
+  const {
+    LOCK_KDF,
+    LOCK_ITER,
+    toB64Url,
+    fromB64Url,
+    randomB64Url,
+    derivePassphraseKey,
+    extractLockMeta,
+  } = CoopadLock;
   let padIdBytes = null;
   let padIdLockBytes = null;
   let cryptoKey = null;
   let lockState = null;
-  let lastLockedEnv = null;
-  ${appJs.match(/function toB64Url[\s\S]*?function randomB64Url[\s\S]*?\n  \}/)[0]}
-  ${appJs.match(/async function derivePassphraseKey[\s\S]*?async function decryptPayload[\s\S]*?\n  \}/)[0]}
+  ${appJs.match(/function parsePadBody[\s\S]*?async function decryptPayload[\s\S]*?\n  \}/)[0]}
   ${appJs.match(/function diffBounds[\s\S]*?function adjustPos[\s\S]*?\n  \}/)[0]}
   ${appJs.match(/function shiftHighlights[\s\S]*?\n  \}/)[0]}
   ${appJs.match(/function mergeThreeWay[\s\S]*?\n  \}/)[0]}
@@ -69,7 +78,7 @@ const helpers = new Function(
     ...diagHelpers
   };
   `
-)(webcrypto, diagHelpers);
+)(webcrypto, diagHelpers, sharedLock);
 
 async function makeKey() {
   const raw = new Uint8Array(32);
@@ -343,7 +352,7 @@ async function makeKey() {
 
 // 10. Pile URL parsing, E2EE round-trip, and 3-way conflict merge.
 {
-  const pileScope = {};
+  const pileScope = { CoopadLock: sharedLock };
   new Function("globalThis", "crypto", pileJs)(pileScope, webcrypto);
   const pile = pileScope.CoopadPile;
   assert.ok(pile);
@@ -1449,7 +1458,7 @@ async function makeKey() {
 
 // Box URL parsing, E2EE (`box|<id>` & `box-lock|<id>`), 3-way merge, reordering, and tag management.
 {
-  const boxScope = {};
+  const boxScope = { CoopadLock: sharedLock };
   new Function("globalThis", "crypto", boxJs)(boxScope, webcrypto);
   const box = boxScope.CoopadBox;
   assert.ok(box);
@@ -1581,7 +1590,7 @@ async function makeKey() {
   assert.equal(boxRoDerived.writeToken, null);
 
   // Derived pile read-only key must match CoopadPile's readKeyB64!
-  const pileScope2 = {};
+  const pileScope2 = { CoopadLock: sharedLock };
   new Function("globalThis", "crypto", pileJs)(pileScope2, webcrypto);
   const pileDerivedForCheck = await pileScope2.CoopadPile.derivePileKeys(keyA);
   const derivedPileRoKey = await box.derivePileReadKeyB64(keyA);
@@ -1641,15 +1650,23 @@ async function makeKey() {
     assert.match(w, /^[a-z]{4,6}$/);
   }
 
-  // Passphrase generator: >= 20 chars, 5 words joined by "-", distinct outputs.
+  // Passphrase generator: >= 29 chars, 6 words (54 bits) joined by "-", distinct outputs.
   const samples = new Set();
   for (let i = 0; i < 20; i++) {
     const p = lockMod.generatePassphrase();
-    assert.ok(p.length >= 20, "generated passphrase must meet minimum length");
-    assert.equal(p.split("-").length, 5);
+    assert.ok(p.length >= 29, "generated passphrase must meet minimum length");
+    assert.equal(p.split("-").length, 6);
     samples.add(p);
   }
   assert.ok(samples.size >= 18);
+
+  // Reject excessive PBKDF2 iteration counts (> MAX_LOCK_ITER) to prevent unlock CPU DoS.
+  assert.equal(
+    lockMod.extractLockMeta({
+      lock: { kdf: "pbkdf2-sha256", iter: 5000000, salt: "abcd", iv: "efgh", ct: "ijkl" },
+    }),
+    null
+  );
 
   // Create parent lock and a distinct custom lock.
   const parentPass = lockMod.generatePassphrase();
@@ -1765,7 +1782,7 @@ async function makeKey() {
   assert.equal(emptyPadDec.text, "");
 
   // Pile cascade: v2 pile extracts ONLY editable pads, preserves editBox, and unlocks cleanly.
-  const pileScope3 = {};
+  const pileScope3 = { CoopadLock: sharedLock };
   new Function("globalThis", "crypto", pileJs)(pileScope3, webcrypto);
   const pileMod = pileScope3.CoopadPile;
   const pileSeed = new Uint8Array(32);
@@ -1895,7 +1912,7 @@ async function makeKey() {
   assert.ok(links.includes('class="md-img-link"'));
   assert.ok(!links.includes("<img "));
 
-  // Strict XSS & unsafe URL blocking
+  // Strict XSS, NUL-byte placeholder collision, whitespace-in-#fragment, and ReDoS blocking
   const xss = md.renderMarkdown(
     '<img src=x onerror=alert(1)> [click](javascript:alert(1)) [data](data:text/html,hi)'
   );
@@ -1903,6 +1920,23 @@ async function makeKey() {
   assert.ok(!xss.includes("javascript:"));
   assert.ok(!xss.includes("data:text/html"));
   assert.ok(xss.includes("&lt;img src=x onerror=alert(1)&gt;"));
+
+  // SEC-03 regression: NUL-byte token placeholder collision & space-injected #fragment URLs
+  const nulAttempt = md.renderMarkdown(
+    '[x](<# onclick=alert(1) style=position:fixed>) [y](https://example.com "foo \u00000\u0000 bar")'
+  );
+  assert.ok(!nulAttempt.includes("onclick="), "must block attribute injection via NUL placeholder collision");
+  assert.ok(!nulAttempt.includes("style=position:fixed"), "must block whitespace in #fragment URLs");
+  assert.ok(!nulAttempt.includes("\u0000"), "must strip NUL bytes from rendered HTML");
+  assert.equal(md.sanitizeUrl("#bad space"), "");
+  assert.equal(md.sanitizeUrl("#"), "");
+  assert.equal(md.sanitizeUrl("#clean-anchor"), "#clean-anchor");
+
+  // SEC-04 regression: linear O(N) heading trailing-# stripping on 100 KB space-padded line
+  const t0 = Date.now();
+  const hugeHeading = md.renderMarkdown("# " + " ".repeat(100000) + "a");
+  assert.ok(Date.now() - t0 < 250, "heading parser must remain linear on 100 KB space-padded input");
+  assert.ok(hugeHeading.includes("<h1"));
 }
 
 // Custom Mermaid SVG renderer & builder generator tests (static/mermaid.js)
@@ -1970,6 +2004,15 @@ async function makeKey() {
   // Markdown renders ```mermaid blocks via CoopadMermaid
   const mdWithMermaid = md.renderMarkdown("# Doc\n\n```mermaid\n" + flowCode + "\n```");
   assert.ok(mdWithMermaid.includes('<div class="md-mermaid" data-line="2"><svg '));
+
+  // SEC-04 regression: Cartesian `&` edge bomb in Mermaid is bounded and falls back to <pre><code>
+  const leftChain = Array.from({ length: 30 }, (_, i) => "L" + i).join(" & ");
+  const rightChain = Array.from({ length: 30 }, (_, i) => "R" + i).join(" & ");
+  const bombCode = "flowchart LR\n  " + leftChain + " --> " + rightChain;
+  const bombRes = mm.renderMermaidSvg(bombCode);
+  assert.equal(bombRes.ok, false, "900-edge Cartesian expansion must exceed MAX_FLOW_EDGES");
+  const bombMd = md.renderMarkdown("```mermaid\n" + bombCode + "\n```");
+  assert.ok(bombMd.includes('<code class="language-mermaid">'), "oversized Mermaid block must fall back to safe code block");
 }
 
 console.log("All frontend tests passed!");

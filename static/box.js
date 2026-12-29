@@ -1,20 +1,46 @@
 (() => {
   "use strict";
 
-  const MSG_STATE = 0x01;
-  const MSG_PEERS = 0x02;
-  const MSG_ACK = 0x03;
-  const MSG_ERROR = 0x04;
-  const MSG_CONFLICT = 0x05;
-  const MSG_STATE_AUTH = 0x06;
+  const CoopadLock =
+    (typeof globalThis !== "undefined" && globalThis.CoopadLock) ||
+    (typeof window !== "undefined" && window.CoopadLock);
+  const {
+    MSG_STATE,
+    MSG_PEERS,
+    MSG_ACK,
+    MSG_ERROR,
+    MSG_CONFLICT,
+    MIN_PASSPHRASE_LEN,
+    LOCK_ITER,
+    ICONS,
+    toB64Url,
+    fromB64Url,
+    randomB64Url,
+    isValidId,
+    isValidKeyB64: isValidPileKeyB64,
+    formatTs,
+    reorderById: reorderPiles,
+    extractLockMeta,
+    derivePassphraseKey,
+    deriveChildReadKeyB64,
+    deriveScopedKeys,
+    aadForKind,
+    encryptOuter,
+    wrapWithLock,
+    decryptEditKeysMap,
+    buildSaveFrame,
+    ensureEntityInitialized,
+    createToastController,
+    copyOrShareUrl: sharedCopyOrShareUrl,
+    bindBackdropClose,
+    bindHoldToConfirm,
+  } = CoopadLock;
+
   const DEBOUNCE_MS = 120;
   const MAX_PILE_NAME_LEN = 50;
   const MAX_TAG_LEN = 30;
   const MAX_TAGS_PER_PILE = 20;
   const REMOVE_HOLD_MS = 900;
-  const MIN_PASSPHRASE_LEN = 20;
-  const LOCK_KDF = "pbkdf2-sha256";
-  const LOCK_ITER = 600000;
   const THEME_KEY = "coopad-theme";
   const SPLIT_PCT_KEY = "coopad_box_split";
   const DEFAULT_SPLIT_PCT = 50;
@@ -24,141 +50,12 @@
   const enc = new TextEncoder();
   const dec = new TextDecoder();
 
-  function toB64Url(bytes) {
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  function derivePileReadKeyB64(pileKeyStr) {
+    return deriveChildReadKeyB64("pile", pileKeyStr);
   }
 
-  function fromB64Url(str) {
-    const norm = str.replace(/-/g, "+").replace(/_/g, "/");
-    const pad = norm.length % 4 ? "=".repeat(4 - (norm.length % 4)) : "";
-    const bin = atob(norm + pad);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  }
-
-  function randomB64Url(numBytes) {
-    const buf = new Uint8Array(numBytes);
-    crypto.getRandomValues(buf);
-    return toB64Url(buf);
-  }
-
-  function isValidId(id) {
-    return typeof id === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(id);
-  }
-
-  function isValidRawKeyB64(keyB64) {
-    if (typeof keyB64 !== "string" || !/^[A-Za-z0-9_-]{43,44}$/.test(keyB64)) {
-      return false;
-    }
-    try {
-      return fromB64Url(keyB64).length === 32;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function isValidPileKeyB64(keyStr) {
-    if (typeof keyStr !== "string") return false;
-    if (keyStr.startsWith("e.") || keyStr.startsWith("r.")) {
-      return isValidRawKeyB64(keyStr.slice(2));
-    }
-    return isValidRawKeyB64(keyStr);
-  }
-
-  async function sha256Labeled(label, rawBytes) {
-    const prefix = enc.encode(label);
-    const data = new Uint8Array(prefix.length + rawBytes.length);
-    data.set(prefix, 0);
-    data.set(rawBytes, prefix.length);
-    return new Uint8Array(await crypto.subtle.digest("SHA-256", data));
-  }
-
-  async function derivePileReadKeyB64(pileKeyStr) {
-    if (typeof pileKeyStr !== "string") return "";
-    if (pileKeyStr.startsWith("e.")) {
-      const seedBytes = fromB64Url(pileKeyStr.slice(2));
-      if (seedBytes.length !== 32) return "";
-      const readKeyBytes = await sha256Labeled("coopad:pile-read:", seedBytes);
-      return "r." + toB64Url(readKeyBytes);
-    }
-    if (pileKeyStr.startsWith("r.") && isValidRawKeyB64(pileKeyStr.slice(2))) {
-      return pileKeyStr;
-    }
-    // Legacy raw pile keys have no server-enforced read-only key; never leak them to view-only boxes.
-    return "";
-  }
-
-  async function deriveBoxKeys(keyStr) {
-    if (typeof keyStr !== "string" || !keyStr) throw new Error("missing key");
-    if (keyStr.startsWith("e.")) {
-      const seedBytes = fromB64Url(keyStr.slice(2));
-      if (seedBytes.length !== 32) throw new Error("wrong key length");
-      const readKeyBytes = await sha256Labeled("coopad:box-read:", seedBytes);
-      const editKeyBytes = await sha256Labeled("coopad:box-edit:", seedBytes);
-      const tokenBytes = await sha256Labeled("coopad:box-write:", seedBytes);
-      const readKey = await crypto.subtle.importKey(
-        "raw",
-        readKeyBytes,
-        { name: "AES-GCM" },
-        false,
-        ["encrypt", "decrypt"]
-      );
-      const editKey = await crypto.subtle.importKey(
-        "raw",
-        editKeyBytes,
-        { name: "AES-GCM" },
-        false,
-        ["encrypt", "decrypt"]
-      );
-      return {
-        readKey,
-        editKey,
-        readKeyB64: toB64Url(readKeyBytes),
-        writeToken: tokenBytes,
-        readOnly: false,
-        canShareReadOnly: true,
-      };
-    }
-    if (keyStr.startsWith("r.")) {
-      const rawKey = keyStr.slice(2);
-      const readKeyBytes = fromB64Url(rawKey);
-      if (readKeyBytes.length !== 32) throw new Error("wrong key length");
-      const readKey = await crypto.subtle.importKey(
-        "raw",
-        readKeyBytes,
-        { name: "AES-GCM" },
-        false,
-        ["decrypt"]
-      );
-      return {
-        readKey,
-        editKey: null,
-        readKeyB64: rawKey,
-        writeToken: null,
-        readOnly: true,
-        canShareReadOnly: false,
-      };
-    }
-    const keyBytes = fromB64Url(keyStr);
-    if (keyBytes.length !== 32) throw new Error("wrong key length");
-    const readKey = await crypto.subtle.importKey(
-      "raw",
-      keyBytes,
-      { name: "AES-GCM" },
-      false,
-      ["encrypt", "decrypt"]
-    );
-    return {
-      readKey,
-      editKey: null,
-      readKeyB64: "",
-      writeToken: null,
-      readOnly: false,
-      canShareReadOnly: false,
-    };
+  function deriveBoxKeys(keyStr) {
+    return deriveScopedKeys("box", keyStr);
   }
 
   function parsePileUrl(raw) {
@@ -242,21 +139,6 @@
         a: Boolean(p.a),
       })),
     };
-  }
-
-  function reorderPiles(piles, fromId, toId, after) {
-    if (!Array.isArray(piles) || !fromId || !toId || fromId === toId) return null;
-    const fromIdx = piles.findIndex((p) => p.id === fromId);
-    const toIdx = piles.findIndex((p) => p.id === toId);
-    if (fromIdx === -1 || toIdx === -1) return null;
-    const next = piles.slice();
-    const [moved] = next.splice(fromIdx, 1);
-    let insertIdx = next.findIndex((p) => p.id === toId);
-    if (insertIdx === -1) return null;
-    if (after) insertIdx += 1;
-    if (insertIdx === fromIdx) return null;
-    next.splice(insertIdx, 0, moved);
-    return next;
   }
 
   function mergeTagsThreeWay(baseTags, localTags, remoteTags) {
@@ -388,44 +270,9 @@
     return changed ? next : null;
   }
 
-  async function derivePassphraseKey(passphrase, saltBytes, iter) {
-    const baseKey = await crypto.subtle.importKey(
-      "raw",
-      enc.encode(passphrase),
-      "PBKDF2",
-      false,
-      ["deriveKey"]
-    );
-    return crypto.subtle.deriveKey(
-      { name: "PBKDF2", salt: saltBytes, iterations: iter, hash: "SHA-256" },
-      baseKey,
-      { name: "AES-GCM", length: 256 },
-      false,
-      ["encrypt", "decrypt"]
-    );
-  }
-
-  function extractLockMeta(obj) {
-    const m = obj && obj.lock && typeof obj.lock === "object" ? obj.lock : null;
-    if (
-      m &&
-      m.kdf === LOCK_KDF &&
-      typeof m.salt === "string" &&
-      typeof m.iv === "string" &&
-      typeof m.ct === "string" &&
-      Number.isInteger(m.iter) &&
-      m.iter >= 100000 &&
-      m.iter <= 5000000
-    ) {
-      return m;
-    }
-    return null;
-  }
-
   async function encryptBoxPayload(box, key, boxId, activeLock = null, editKey = null) {
-    const iv = new Uint8Array(12);
-    crypto.getRandomValues(iv);
     const clean = sanitizeBox(box);
+    const aads = aadForKind("box", boxId);
     let body;
     if (editKey) {
       const viewPiles = [];
@@ -441,7 +288,7 @@
       crypto.getRandomValues(editIv);
       const editCt = new Uint8Array(
         await crypto.subtle.encrypt(
-          { name: "AES-GCM", iv: editIv, additionalData: enc.encode("box-edit|" + boxId) },
+          { name: "AES-GCM", iv: editIv, additionalData: aads.edit },
           editKey,
           enc.encode(JSON.stringify({ keys: editKeys }))
         )
@@ -454,64 +301,13 @@
     } else {
       body = { v: 1, piles: clean.piles };
     }
-    let env = body;
-    if (activeLock && activeLock.key && activeLock.saltB64) {
-      const innerIv = new Uint8Array(12);
-      crypto.getRandomValues(innerIv);
-      const innerCt = new Uint8Array(
-        await crypto.subtle.encrypt(
-          { name: "AES-GCM", iv: innerIv, additionalData: enc.encode("box-lock|" + boxId) },
-          activeLock.key,
-          enc.encode(JSON.stringify(body))
-        )
-      );
-      env = {
-        lock: {
-          kdf: LOCK_KDF,
-          iter: activeLock.iter,
-          salt: activeLock.saltB64,
-          iv: toB64Url(innerIv),
-          ct: toB64Url(innerCt),
-        },
-      };
-    }
-    const payload = enc.encode(JSON.stringify(env));
-    const ct = new Uint8Array(
-      await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv, additionalData: enc.encode("box|" + boxId) },
-        key,
-        payload
-      )
-    );
-    const out = new Uint8Array(12 + ct.length);
-    out.set(iv, 0);
-    out.set(ct, 12);
-    return out;
+    const { env } = await wrapWithLock(body, activeLock, aads.lock);
+    return encryptOuter(env, key, aads.outer);
   }
 
   async function unpackBoxBody(parsed, boxId, editKey = null) {
     if (parsed && parsed.v === 2 && Array.isArray(parsed.piles)) {
-      let editKeys = null;
-      if (
-        editKey &&
-        parsed.editBox &&
-        typeof parsed.editBox.iv === "string" &&
-        typeof parsed.editBox.ct === "string"
-      ) {
-        const editIv = fromB64Url(parsed.editBox.iv);
-        const editCt = fromB64Url(parsed.editBox.ct);
-        if (editIv.length === 12 && editCt.length >= 16) {
-          const editPlain = await crypto.subtle.decrypt(
-            { name: "AES-GCM", iv: editIv, additionalData: enc.encode("box-edit|" + boxId) },
-            editKey,
-            editCt
-          );
-          const editObj = JSON.parse(dec.decode(editPlain));
-          if (editObj && editObj.keys && typeof editObj.keys === "object") {
-            editKeys = editObj.keys;
-          }
-        }
-      }
+      const editKeys = await decryptEditKeysMap(parsed.editBox, editKey, aadForKind("box", boxId).edit);
       const piles = [];
       for (const vp of parsed.piles) {
         if (!vp || typeof vp !== "object") continue;
@@ -588,18 +384,18 @@
   if (typeof document === "undefined") return;
 
   // --- Browser UI ---
-  const ICON_SUN = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
-  const ICON_MOON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
-  const ICON_LOCK_OPEN = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>';
-  const ICON_LOCK_CLOSED = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
-  const ICON_EYE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
-  const ICON_EYE_OFF = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
-  const ICON_GRIP = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.8"/><circle cx="15" cy="6" r="1.8"/><circle cx="9" cy="12" r="1.8"/><circle cx="15" cy="12" r="1.8"/><circle cx="9" cy="18" r="1.8"/><circle cx="15" cy="18" r="1.8"/></svg>';
-  const ICON_EDIT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
-  const ICON_TAG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>';
-  const ICON_ARCHIVE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>';
-  const ICON_UNARCHIVE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>';
-  const ICON_DEL = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+  const ICON_SUN = ICONS.SUN;
+  const ICON_MOON = ICONS.MOON;
+  const ICON_LOCK_OPEN = ICONS.LOCK_OPEN;
+  const ICON_LOCK_CLOSED = ICONS.LOCK_CLOSED;
+  const ICON_EYE = ICONS.EYE;
+  const ICON_EYE_OFF = ICONS.EYE_OFF;
+  const ICON_GRIP = ICONS.GRIP;
+  const ICON_EDIT = ICONS.EDIT;
+  const ICON_TAG = ICONS.TAG;
+  const ICON_ARCHIVE = ICONS.ARCHIVE;
+  const ICON_UNARCHIVE = ICONS.UNARCHIVE;
+  const ICON_DEL = ICONS.DEL;
 
   const $ = (id) => document.getElementById(id);
 
@@ -769,18 +565,6 @@
   let createdAtSec = 0;
   let updatedAtSec = 0;
 
-  function pad2(n) {
-    return n < 10 ? "0" + n : String(n);
-  }
-
-  function formatTs(sec) {
-    const d = new Date(sec * 1000);
-    return (
-      d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) +
-      " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes())
-    );
-  }
-
   function updateBoxDates(created, updated) {
     if (created > 0) createdAtSec = created;
     if (updated > 0) updatedAtSec = updated;
@@ -802,48 +586,10 @@
     if (!aboutDialog.open) aboutDialog.showModal();
   });
   aboutCloseBtn.addEventListener("click", () => aboutDialog.close());
-  let aboutBackdropDown = false;
-  aboutDialog.addEventListener("pointerdown", (e) => {
-    aboutBackdropDown = e.target === aboutDialog;
-  });
-  aboutDialog.addEventListener("click", (e) => {
-    if (aboutBackdropDown && e.target === aboutDialog) aboutDialog.close();
-    aboutBackdropDown = false;
-  });
+  bindBackdropClose(aboutDialog, () => aboutDialog.close());
 
   // --- Toast & Banner ---
-  const TOAST_CHECK_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
-  let toastTimer = null;
-
-  function showToast(msg, anchorEl) {
-    if (!toastEl) return;
-    toastEl.innerHTML = TOAST_CHECK_ICON;
-    const span = document.createElement("span");
-    span.textContent = msg;
-    toastEl.appendChild(span);
-    const pad = 12;
-    const w = toastEl.offsetWidth;
-    const h = toastEl.offsetHeight;
-    let left = (window.innerWidth - w) / 2;
-    let top = 16;
-    if (anchorEl && anchorEl.getBoundingClientRect) {
-      const r = anchorEl.getBoundingClientRect();
-      if (r.width > 0 || r.height > 0) {
-        left = r.left + r.width / 2 - w / 2;
-        top = r.top - h - 14;
-      }
-    }
-    left = Math.max(pad, Math.min(window.innerWidth - w - pad, left));
-    top = Math.max(pad, Math.min(window.innerHeight - h - pad, top));
-    toastEl.style.left = Math.round(left) + "px";
-    toastEl.style.top = Math.round(top) + "px";
-    toastEl.classList.add("show");
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      toastEl.classList.remove("show");
-      toastTimer = null;
-    }, 1800);
-  }
+  const showToast = createToastController(toastEl, 1800);
 
   function showBanner(msg) {
     if (!msg) {
@@ -890,7 +636,6 @@
   let editingTagsId = null;
   let renamingTagKey = null;
   let dragFromId = null;
-  let pendingRemovePileId = "";
   let activeTagSuggestEl = null;
   let repositionTagSuggest = null;
 
@@ -951,43 +696,6 @@
   }
 
   // --- Hold-to-remove Dialog (matches Pile's remove pad confirmation) ---
-  let removeHoldTimer = null;
-
-  function cancelRemoveHold() {
-    if (removeHoldTimer) {
-      clearTimeout(removeHoldTimer);
-      removeHoldTimer = null;
-    }
-    removeConfirmBtn.classList.remove("holding");
-  }
-
-  function startRemoveHold() {
-    if (!pendingRemovePileId || removeHoldTimer) return;
-    removeConfirmBtn.classList.add("holding");
-    removeHoldTimer = setTimeout(() => {
-      removeHoldTimer = null;
-      const id = pendingRemovePileId;
-      closeRemoveDialog();
-      if (id) removePile(id);
-    }, REMOVE_HOLD_MS);
-  }
-
-  function closeRemoveDialog() {
-    cancelRemoveHold();
-    pendingRemovePileId = "";
-    if (removeDialog.open) removeDialog.close();
-  }
-
-  function confirmRemovePile(id) {
-    if (!isInteractive()) return;
-    const item = boxData.piles.find((p) => p.id === id);
-    if (!item || !item.a) return; // Removing piles is only possible from Archived
-    cancelRemoveHold();
-    pendingRemovePileId = id;
-    if (!removeDialog.open) removeDialog.showModal();
-    removeCancelBtn.focus();
-  }
-
   function removePile(id) {
     if (!isInteractive()) return;
     const idx = boxData.piles.findIndex((p) => p.id === id);
@@ -997,41 +705,25 @@
     renderAll();
   }
 
-  removeCloseBtn.addEventListener("click", closeRemoveDialog);
-  removeCancelBtn.addEventListener("click", closeRemoveDialog);
-  removeDialog.addEventListener("close", () => {
-    cancelRemoveHold();
-    pendingRemovePileId = "";
+  const removeConfirmCtrl = bindHoldToConfirm({
+    dialogEl: removeDialog,
+    closeBtn: removeCloseBtn,
+    cancelBtn: removeCancelBtn,
+    confirmBtn: removeConfirmBtn,
+    holdMs: REMOVE_HOLD_MS,
+    onConfirm: removePile,
   });
-  let removeBackdropDown = false;
-  removeDialog.addEventListener("pointerdown", (e) => {
-    removeBackdropDown = e.target === removeDialog;
-  });
-  removeDialog.addEventListener("click", (e) => {
-    if (removeBackdropDown && e.target === removeDialog) closeRemoveDialog();
-    removeBackdropDown = false;
-  });
-  removeConfirmBtn.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    startRemoveHold();
-  });
-  removeConfirmBtn.addEventListener("pointerup", cancelRemoveHold);
-  removeConfirmBtn.addEventListener("pointerleave", cancelRemoveHold);
-  removeConfirmBtn.addEventListener("pointercancel", cancelRemoveHold);
-  removeConfirmBtn.addEventListener("blur", cancelRemoveHold);
-  removeConfirmBtn.addEventListener("contextmenu", (e) => e.preventDefault());
-  removeConfirmBtn.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      if (!e.repeat) startRemoveHold();
-    }
-  });
-  removeConfirmBtn.addEventListener("keyup", (e) => {
-    if (e.key === "Enter" || e.key === " ") cancelRemoveHold();
-  });
-  window.addEventListener("pointerup", cancelRemoveHold);
-  window.addEventListener("pointercancel", cancelRemoveHold);
+
+  function closeRemoveDialog() {
+    removeConfirmCtrl.close();
+  }
+
+  function confirmRemovePile(id) {
+    if (!isInteractive()) return;
+    const item = boxData.piles.find((p) => p.id === id);
+    if (!item || !item.a) return; // Removing piles is only possible from Archived
+    removeConfirmCtrl.open(id);
+  }
 
   // --- Filtering & Rendering ---
   function getVisiblePiles() {
@@ -1636,6 +1328,54 @@
   }
 
   // --- Sync & Persistence ---
+  let boxSaveWaiters = [];
+
+  function resolveBoxSaveWaiters() {
+    if (!boxSaveWaiters.length) return;
+    const list = boxSaveWaiters;
+    boxSaveWaiters = [];
+    for (const fn of list) fn();
+  }
+
+  function checkBoxSaveSettled() {
+    if (!boxSaveWaiters.length) return;
+    if (!connected || !ws || ws.readyState !== WebSocket.OPEN || !isInteractive()) {
+      resolveBoxSaveWaiters();
+      return;
+    }
+    if (!inFlight && !dirty) {
+      resolveBoxSaveWaiters();
+    }
+  }
+
+  async function drainPendingBoxSave() {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (!boxId || !connected || !ws || ws.readyState !== WebSocket.OPEN || !isInteractive()) {
+      return;
+    }
+    if (!inFlight && dirty) {
+      await flushSave();
+    }
+    if (!inFlight && !dirty) {
+      return;
+    }
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, 1500);
+      boxSaveWaiters.push(finish);
+      checkBoxSaveSettled();
+    });
+  }
+
   function markDirty() {
     if (!isInteractive()) return;
     dirty = true;
@@ -1647,31 +1387,31 @@
   }
 
   async function flushSave() {
-    if (!connected || !ws || ws.readyState !== WebSocket.OPEN) return;
-    if (!dirty || inFlight || !isInteractive()) return;
+    if (!connected || !ws || ws.readyState !== WebSocket.OPEN) {
+      checkBoxSaveSettled();
+      return;
+    }
+    if (!dirty || inFlight || !isInteractive()) {
+      checkBoxSaveSettled();
+      return;
+    }
 
     inFlight = true;
     dirty = false;
     try {
       const ct = await encryptBoxPayload(boxData, boxCryptoKey, boxId, activeLock, boxEditKey);
-      let frame;
-      if (boxWriteToken) {
-        frame = new Uint8Array(9 + boxWriteToken.length + ct.length);
-        frame[0] = MSG_STATE_AUTH;
-        new DataView(frame.buffer).setBigUint64(1, BigInt(serverVersion), false);
-        frame.set(boxWriteToken, 9);
-        frame.set(ct, 9 + boxWriteToken.length);
-      } else {
-        frame = new Uint8Array(9 + ct.length);
-        frame[0] = MSG_STATE;
-        new DataView(frame.buffer).setBigUint64(1, BigInt(serverVersion), false);
-        frame.set(ct, 9);
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        inFlight = false;
+        dirty = true;
+        resolveBoxSaveWaiters();
+        return;
       }
-      ws.send(frame);
+      ws.send(buildSaveFrame(serverVersion, boxWriteToken, ct));
     } catch (err) {
       inFlight = false;
       dirty = true;
       showBanner("Encryption error: " + (err && err.message ? err.message : "unknown"));
+      resolveBoxSaveWaiters();
     }
   }
 
@@ -1802,10 +1542,12 @@
           lastSyncedData = cloneBox(boxData);
           inFlight = false;
           if (dirty) void flushSave();
+          else checkBoxSaveSettled();
         } else if (kind === MSG_ERROR) {
           inFlight = false;
           const msg = dec.decode(buf.subarray(1));
           showBanner(msg || "Server error");
+          resolveBoxSaveWaiters();
         }
       });
 
@@ -1814,6 +1556,7 @@
         connected = false;
         inFlight = false;
         updateStatus();
+        resolveBoxSaveWaiters();
         scheduleReconnect();
       });
 
@@ -1935,7 +1678,10 @@
     window.CoopadLock.registerParentResponder((msg) => {
       if (!activeLock || pendingLockMeta) return null;
       if (msg.kind === "pile") {
-        const owns = Boolean(msg.id && boxData.piles.some((p) => p.id === msg.id));
+        // Only propagate lock to editable child piles, never read-only (#r.) references.
+        const owns = Boolean(
+          msg.id && boxData.piles.some((p) => p.id === msg.id && !p.k.startsWith("r."))
+        );
         const sameSalt = Boolean(msg.saltB64 && msg.saltB64 === activeLock.saltB64);
         if (owns || sameSalt) return activeLock;
       } else if (msg.kind === "pad") {
@@ -1960,15 +1706,10 @@
   lockDialog.addEventListener("cancel", (e) => {
     if (lockDialogMode === "unlock" || lockBusy) e.preventDefault();
   });
-  let lockBackdropDown = false;
-  lockDialog.addEventListener("pointerdown", (e) => {
-    lockBackdropDown = e.target === lockDialog;
-  });
-  lockDialog.addEventListener("click", (e) => {
-    if (lockBackdropDown && e.target === lockDialog && lockDialogMode !== "unlock" && !lockBusy) {
+  bindBackdropClose(lockDialog, () => {
+    if (lockDialogMode !== "unlock" && !lockBusy) {
       lockDialog.close();
     }
-    lockBackdropDown = false;
   });
 
   lockForm.addEventListener("submit", async (e) => {
@@ -2156,12 +1897,14 @@
     editingNameId = newId;
     markDirty();
     renderAll();
-    if (activeLock && window.CoopadLock && typeof window.CoopadLock.cascadeSingleEntity === "function") {
-      void window.CoopadLock.cascadeSingleEntity({
+    // Always register version 1 + write_hash on the server immediately (and apply activeLock if any)
+    // so read-only box viewers cannot claim write ownership of an unopened child pile via TOFU.
+    if (typeof ensureEntityInitialized === "function") {
+      void ensureEntityInitialized({
         kind: "pile",
         id: newId,
         k: newKey,
-        targetLock: activeLock,
+        activeLock,
       }).catch(() => {});
     }
   });
@@ -2268,44 +2011,43 @@
     }
   });
 
-  async function copyOrShareBoxUrl(shareUrl, copiedMsg, anchorEl) {
-    const anchor = anchorEl || shareBtn;
-    const isTouchDevice =
-      (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
-      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
-    if (isTouchDevice && typeof navigator.share === "function") {
-      try {
-        await navigator.share({ title: "coopad box", url: shareUrl });
-        showToast(copiedMsg || "Box link copied", anchor);
-        return;
-      } catch (err) {
-        if (err && err.name === "AbortError") return;
-      }
-    }
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      showToast(copiedMsg || "Box link copied", anchor);
-    } catch (_) {
-      prompt("Copy this private box URL:", shareUrl);
-    }
+  function copyOrShareBoxUrl(shareUrl, copiedMsg, anchorEl) {
+    return sharedCopyOrShareUrl({
+      url: shareUrl,
+      title: "coopad box",
+      copiedMsg: copiedMsg || "Box link copied",
+      showToast,
+      anchorEl: anchorEl || shareBtn,
+      promptLabel: "Copy this private box URL:",
+    });
   }
 
   async function shareBoxLink(mode, anchorEl) {
+    if (!boxId || !boxKeyB64) return;
     if (mode === "view" && boxCanShareReadOnly && boxReadKeyB64) {
-      if (serverVersion === 0 && !boxReadOnly && boxWriteToken && connected) {
+      if (serverVersion === 0 && !boxReadOnly && boxWriteToken) {
+        if (!connected || !ws || ws.readyState !== WebSocket.OPEN) {
+          showBanner("Connect online before sharing a view-only box link.");
+          return;
+        }
         dirty = true;
-        await flushSave();
+        await drainPendingBoxSave();
+        if (serverVersion === 0) {
+          showBanner("Could not initialize read-only protection — try again.");
+          return;
+        }
       }
       const viewUrl = location.origin + "/box/" + boxId + "#r." + boxReadKeyB64;
       await copyOrShareBoxUrl(viewUrl, "View-only box link copied", anchorEl);
       return;
     }
+    const shareUrl = location.origin + "/box/" + boxId + "#" + boxKeyB64;
     const msg = boxReadOnly
       ? "View-only box link copied"
       : boxCanShareReadOnly
       ? "Box edit link copied"
       : "Box link copied";
-    await copyOrShareBoxUrl(location.href, msg, anchorEl);
+    await copyOrShareBoxUrl(shareUrl, msg, anchorEl);
   }
 
   shareBtn.addEventListener("click", (ev) => {
@@ -2421,6 +2163,11 @@
     }
 
     document.body.classList.toggle("box-read-only", boxReadOnly);
+    window.addEventListener("hashchange", () => {
+      if (boxId && boxKeyB64 && location.hash !== "#" + boxKeyB64) {
+        history.replaceState(null, "", `/box/${boxId}#${boxKeyB64}`);
+      }
+    });
     if (roWrapEl) roWrapEl.classList.toggle("show", boxReadOnly);
     const splitShare = boxCanShareReadOnly && !boxReadOnly;
     if (mShareRow) mShareRow.hidden = !splitShare;

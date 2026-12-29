@@ -14,9 +14,9 @@
     if (typeof raw !== "string") return "";
     const trimmed = raw.trim();
     if (!trimmed) return "";
-    // Reject control characters and whitespace tricks.
-    if (/[\u0000-\u001F\u007F]/.test(trimmed)) return "";
-    if (trimmed.startsWith("#")) return trimmed;
+    // Reject control characters and any internal ASCII/Unicode whitespace.
+    if (/[\u0000-\u0020\u007F\s]/.test(trimmed)) return "";
+    if (trimmed.startsWith("#")) return trimmed.length > 1 ? trimmed : "";
     const lower = trimmed.toLowerCase();
     if (
       lower.startsWith("https://") ||
@@ -85,12 +85,27 @@
     return Boolean(m && m[1][0] === fence.char && m[1].length >= fence.len);
   }
 
+  function stripClosingHashes(str) {
+    let end = str.length;
+    while (end > 0 && (str[end - 1] === " " || str[end - 1] === "\t")) end--;
+    let hashStart = end;
+    while (hashStart > 0 && str[hashStart - 1] === "#") hashStart--;
+    if (hashStart < end) {
+      if (hashStart === 0) return "";
+      const prev = str[hashStart - 1];
+      if (prev === " " || prev === "\t") {
+        end = hashStart - 1;
+        while (end > 0 && (str[end - 1] === " " || str[end - 1] === "\t")) end--;
+        return str.slice(0, end);
+      }
+    }
+    return str.slice(0, end);
+  }
+
   function matchHeading(line) {
     const m = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$/.exec(line);
     if (!m) return null;
-    let text = (m[2] || "").trim();
-    // Strip optional closing sequence of # preceded by space.
-    text = text.replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim();
+    const text = stripClosingHashes((m[2] || "").trim());
     return { level: m[1].length, text };
   }
 
@@ -232,8 +247,10 @@
     return -1;
   }
 
-  function parseInline(raw) {
-    if (!raw) return "";
+  function parseInline(rawInput) {
+    if (!rawInput) return "";
+    // Strip NUL bytes up front so user input can never collide with \u0000idx\u0000 placeholders.
+    const raw = String(rawInput).replace(/\u0000/g, "\uFFFD");
     const tokens = [];
     function stash(html) {
       const idx = tokens.length;
@@ -317,8 +334,11 @@
           if (dest) {
             const innerRaw = s.slice(bracketStart + 1, closeBracket);
             const safe = sanitizeUrl(dest.url);
-            const titleAttr = dest.title
-              ? ' title="' + escapeHtml(dest.title) + '"'
+            const cleanTitle = dest.title
+              ? dest.title.replace(/[\u0000-\u001F\u007F]/g, "")
+              : "";
+            const titleAttr = cleanTitle
+              ? ' title="' + escapeHtml(cleanTitle) + '"'
               : "";
             if (isImg) {
               const altText = innerRaw.trim() || dest.url.trim() || "image";
@@ -436,8 +456,9 @@
   }
 
   function restoreTokens(s, tokens) {
-    // Loop once or twice in case a link contained a code-span placeholder.
-    for (let pass = 0; pass < 3 && s.indexOf("\u0000") !== -1; pass++) {
+    // At most two passes are needed (e.g. a link label containing an inline code span).
+    // Because NUL bytes are stripped from raw input at entry, only genuine stash markers exist.
+    for (let pass = 0; pass < 2 && s.indexOf("\u0000") !== -1; pass++) {
       s = s.replace(/\u0000(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] || "");
     }
     return s;
@@ -798,7 +819,7 @@
 
   function renderMarkdown(text) {
     if (!text) return "";
-    const normalized = String(text).replace(/\r\n?/g, "\n");
+    const normalized = String(text).replace(/\u0000/g, "\uFFFD").replace(/\r\n?/g, "\n");
     return renderBlocks(normalized.split("\n"), 0, true);
   }
 

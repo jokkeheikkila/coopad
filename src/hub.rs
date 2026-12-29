@@ -1,12 +1,37 @@
-use std::net::IpAddr;
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use dashmap::mapref::entry::Entry;
-use dashmap::DashMap;
 use tokio::sync::broadcast;
+
+const PRUNE_THRESHOLD: usize = 4096;
+const PRUNE_MIN_INTERVAL: Duration = Duration::from_secs(5);
+const RATE_ENTRY_TTL: Duration = Duration::from_secs(300);
+const MAX_TRACKED_IPS: usize = 16_384;
+
+/// Canonicalizes client IPs for rate limiting and connection caps:
+/// - IPv4-mapped IPv6 (`::ffff:a.b.c.d`) maps to IPv4 `a.b.c.d`.
+/// - Global/unicast IPv6 addresses are masked to their `/64` network prefix
+///   so an attacker rotating across a single `/64` allocation shares one bucket.
+pub fn normalize_ip_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return IpAddr::V4(v4);
+            }
+            if v6.is_loopback() {
+                return IpAddr::V6(v6);
+            }
+            let seg = v6.segments();
+            IpAddr::V6(Ipv6Addr::new(seg[0], seg[1], seg[2], seg[3], 0, 0, 0, 0))
+        }
+    }
+}
 
 pub struct TokenBucket {
     tokens: f64,
@@ -47,13 +72,66 @@ struct IpRateState {
 }
 
 impl IpRateState {
-    fn new() -> Self {
+    fn new(now: Instant) -> Self {
         Self {
             saves: TokenBucket::new(50.0, 160.0),
             creates: TokenBucket::new(0.5, 15.0),
             sessions: TokenBucket::new(2.0, 25.0),
-            last_seen: Instant::now(),
+            last_seen: now,
         }
+    }
+}
+
+struct IpRateTable {
+    entries: HashMap<IpAddr, IpRateState>,
+    last_prune: Instant,
+}
+
+impl IpRateTable {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            last_prune: Instant::now(),
+        }
+    }
+
+    fn with_entry<F>(&mut self, raw_ip: IpAddr, check: F) -> bool
+    where
+        F: FnOnce(&mut IpRateState) -> bool,
+    {
+        let key = normalize_ip_key(raw_ip);
+        let now = Instant::now();
+
+        if self.entries.len() > PRUNE_THRESHOLD
+            && now.duration_since(self.last_prune) >= PRUNE_MIN_INTERVAL
+        {
+            self.last_prune = now;
+            self.entries
+                .retain(|_, state| now.duration_since(state.last_seen) < RATE_ENTRY_TTL);
+        }
+
+        if !self.entries.contains_key(&key) && self.entries.len() >= MAX_TRACKED_IPS {
+            self.last_prune = now;
+            self.entries
+                .retain(|_, state| now.duration_since(state.last_seen) < RATE_ENTRY_TTL);
+            if self.entries.len() >= MAX_TRACKED_IPS {
+                if let Some(oldest_key) = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, st)| st.last_seen)
+                    .map(|(&k, _)| k)
+                {
+                    self.entries.remove(&oldest_key);
+                }
+            }
+        }
+
+        let entry = self
+            .entries
+            .entry(key)
+            .or_insert_with(|| IpRateState::new(now));
+        entry.last_seen = now;
+        check(entry)
     }
 }
 
@@ -92,9 +170,9 @@ impl Room {
 }
 
 pub struct Hub {
-    rooms: DashMap<String, Arc<Room>>,
-    ip_conns: DashMap<IpAddr, usize>,
-    ip_rates: DashMap<IpAddr, IpRateState>,
+    rooms: Mutex<HashMap<String, Arc<Room>>>,
+    ip_conns: Mutex<HashMap<IpAddr, usize>>,
+    ip_rates: Mutex<IpRateTable>,
     next_client_id: AtomicU64,
     max_conns_per_ip: usize,
 }
@@ -102,50 +180,41 @@ pub struct Hub {
 impl Hub {
     pub fn new(max_conns_per_ip: usize) -> Self {
         Self {
-            rooms: DashMap::new(),
-            ip_conns: DashMap::new(),
-            ip_rates: DashMap::new(),
+            rooms: Mutex::new(HashMap::new()),
+            ip_conns: Mutex::new(HashMap::new()),
+            ip_rates: Mutex::new(IpRateTable::new()),
             next_client_id: AtomicU64::new(1),
             max_conns_per_ip,
         }
     }
 
-    fn maybe_prune_ip_rates(&self) {
-        if self.ip_rates.len() > 4096 {
-            let cutoff = Duration::from_secs(300);
-            self.ip_rates
-                .retain(|_, state| state.last_seen.elapsed() < cutoff);
-        }
-    }
-
     pub fn allow_ip_save(&self, ip: IpAddr) -> bool {
-        self.maybe_prune_ip_rates();
-        let mut entry = self.ip_rates.entry(ip).or_insert_with(IpRateState::new);
-        entry.last_seen = Instant::now();
-        entry.saves.allow()
+        let mut table = self.ip_rates.lock().expect("ip_rates mutex poisoned");
+        table.with_entry(ip, |st| st.saves.allow())
     }
 
     pub fn allow_ip_create(&self, ip: IpAddr) -> bool {
-        self.maybe_prune_ip_rates();
-        let mut entry = self.ip_rates.entry(ip).or_insert_with(IpRateState::new);
-        entry.last_seen = Instant::now();
-        entry.creates.allow()
+        let mut table = self.ip_rates.lock().expect("ip_rates mutex poisoned");
+        table.with_entry(ip, |st| st.creates.allow())
     }
 
     pub fn allow_ip_session(&self, ip: IpAddr) -> bool {
-        self.maybe_prune_ip_rates();
-        let mut entry = self.ip_rates.entry(ip).or_insert_with(IpRateState::new);
-        entry.last_seen = Instant::now();
-        entry.sessions.allow()
+        let mut table = self.ip_rates.lock().expect("ip_rates mutex poisoned");
+        table.with_entry(ip, |st| st.sessions.allow())
     }
 
     pub fn next_client_id(&self) -> u64 {
         self.next_client_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Attempts to reserve a WebSocket connection slot for `ip`.
+    /// Attempts to reserve a WebSocket connection slot for `ip` (normalized to IPv6 `/64`).
     pub fn try_acquire_ip(&self, ip: IpAddr) -> bool {
-        match self.ip_conns.entry(ip) {
+        if self.max_conns_per_ip == 0 {
+            return false;
+        }
+        let key = normalize_ip_key(ip);
+        let mut map = self.ip_conns.lock().expect("ip_conns mutex poisoned");
+        match map.entry(key) {
             Entry::Occupied(mut entry) => {
                 if *entry.get() >= self.max_conns_per_ip {
                     return false;
@@ -154,9 +223,6 @@ impl Hub {
                 true
             }
             Entry::Vacant(entry) => {
-                if self.max_conns_per_ip == 0 {
-                    return false;
-                }
                 entry.insert(1);
                 true
             }
@@ -164,7 +230,9 @@ impl Hub {
     }
 
     pub fn release_ip(&self, ip: IpAddr) {
-        if let Entry::Occupied(mut entry) = self.ip_conns.entry(ip) {
+        let key = normalize_ip_key(ip);
+        let mut map = self.ip_conns.lock().expect("ip_conns mutex poisoned");
+        if let Entry::Occupied(mut entry) = map.entry(key) {
             if *entry.get() <= 1 {
                 entry.remove();
             } else {
@@ -175,21 +243,25 @@ impl Hub {
 
     /// Atomically joins (or creates) a room and returns `(room, new_peer_count)`.
     pub fn join_room(&self, pad_id: &str) -> (Arc<Room>, u32) {
-        let entry = self.rooms.entry(pad_id.to_string()).or_insert_with(|| {
-            let (tx, _) = broadcast::channel(64);
-            Arc::new(Room {
-                tx,
-                peers: AtomicUsize::new(0),
-            })
-        });
-        let count = entry.peers.fetch_add(1, Ordering::AcqRel) + 1;
-        (Arc::clone(entry.value()), count as u32)
+        let mut rooms = self.rooms.lock().expect("rooms mutex poisoned");
+        let room = rooms
+            .entry(pad_id.to_string())
+            .or_insert_with(|| {
+                let (tx, _) = broadcast::channel(64);
+                Arc::new(Room {
+                    tx,
+                    peers: AtomicUsize::new(0),
+                })
+            });
+        let count = room.peers.fetch_add(1, Ordering::AcqRel) + 1;
+        (Arc::clone(room), count as u32)
     }
 
     /// Atomically leaves a room, evicting it from RAM when the last peer disconnects.
     /// Returns `(remaining_peers, optional_room_for_broadcast)`.
     pub fn leave_room(&self, pad_id: &str) -> (u32, Option<Arc<Room>>) {
-        match self.rooms.entry(pad_id.to_string()) {
+        let mut rooms = self.rooms.lock().expect("rooms mutex poisoned");
+        match rooms.entry(pad_id.to_string()) {
             Entry::Occupied(entry) => {
                 let prev = entry.get().peers.fetch_sub(1, Ordering::AcqRel);
                 let rem = prev.saturating_sub(1);
@@ -205,7 +277,7 @@ impl Hub {
     }
 
     pub fn active_room_count(&self) -> usize {
-        self.rooms.len()
+        self.rooms.lock().expect("rooms mutex poisoned").len()
     }
 }
 

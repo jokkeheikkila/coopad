@@ -2,19 +2,22 @@
   "use strict";
 
   const MSG_STATE = 0x01;
+  const MSG_PEERS = 0x02;
   const MSG_ACK = 0x03;
   const MSG_ERROR = 0x04;
   const MSG_CONFLICT = 0x05;
   const MSG_STATE_AUTH = 0x06;
+  const MIN_PASSPHRASE_LEN = 20;
   const LOCK_KDF = "pbkdf2-sha256";
   const LOCK_ITER = 600000;
+  const MAX_LOCK_ITER = 1500000;
   const CHANNEL_NAME = "coopad-lock-v1";
 
   const enc = new TextEncoder();
   const dec = new TextDecoder();
 
   // 512 clean, short, memorable lowercase English words (2^9 = 512 => 9 bits/word, zero modulo bias).
-  // 5 words joined by "-" = 45 bits of entropy and >= 29 characters (always >= 20 min length).
+  // 6 words joined by "-" = 54 bits of entropy and >= 29 characters (always >= 20 min length).
   const WORDS = (
     "acorn,agate,alder,algae,amber,amuse,anchor,angel,angle,anise,ankle,anvil,apple,apron,arbor,arena," +
     "armor,aroma,arrow,aspen,atlas,attic,audio,audit,avert,avoid,awake,award,aware,azure,bacon,badge," +
@@ -50,6 +53,24 @@
     "finer,first,fishy,fixer,fizzy,fjord,flack,flail,flair,flake,flaky,flame,flank,flare,flash,flask"
   ).split(",");
 
+  const ICONS = Object.freeze({
+    SUN: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+    MOON: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+    LOCK_OPEN: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>',
+    LOCK_CLOSED: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+    EYE: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+    EYE_OFF: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>',
+    GRIP: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.8"/><circle cx="15" cy="6" r="1.8"/><circle cx="9" cy="12" r="1.8"/><circle cx="15" cy="12" r="1.8"/><circle cx="9" cy="18" r="1.8"/><circle cx="15" cy="18" r="1.8"/></svg>',
+    EDIT: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>',
+    TAG: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>',
+    ARCHIVE: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>',
+    UNARCHIVE: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>',
+    DEL: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+    COPY: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+    CHECK: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+    TOAST_CHECK: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+  });
+
   function toB64Url(bytes) {
     let bin = "";
     for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
@@ -65,7 +86,64 @@
     return out;
   }
 
-  function generatePassphrase(wordCount = 5) {
+  function randomB64Url(numBytes) {
+    const buf = new Uint8Array(numBytes);
+    crypto.getRandomValues(buf);
+    return toB64Url(buf);
+  }
+
+  function isValidId(id) {
+    return typeof id === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(id);
+  }
+
+  function isValidRawKeyB64(keyB64) {
+    if (typeof keyB64 !== "string" || !/^[A-Za-z0-9_-]{43,44}$/.test(keyB64)) {
+      return false;
+    }
+    try {
+      return fromB64Url(keyB64).length === 32;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isValidKeyB64(keyStr) {
+    if (typeof keyStr !== "string") return false;
+    if (keyStr.startsWith("e.") || keyStr.startsWith("r.")) {
+      return isValidRawKeyB64(keyStr.slice(2));
+    }
+    return isValidRawKeyB64(keyStr);
+  }
+
+  function pad2(n) {
+    return n < 10 ? "0" + n : String(n);
+  }
+
+  function formatTs(sec) {
+    if (!(sec > 0)) return "";
+    const d = new Date(sec * 1000);
+    return (
+      d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) +
+      " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes())
+    );
+  }
+
+  function reorderById(items, fromId, toId, after) {
+    if (!Array.isArray(items) || !fromId || !toId || fromId === toId) return null;
+    const fromIdx = items.findIndex((p) => p.id === fromId);
+    const toIdx = items.findIndex((p) => p.id === toId);
+    if (fromIdx === -1 || toIdx === -1) return null;
+    const next = items.slice();
+    const [moved] = next.splice(fromIdx, 1);
+    let insertIdx = next.findIndex((p) => p.id === toId);
+    if (insertIdx === -1) return null;
+    if (after) insertIdx += 1;
+    if (insertIdx === fromIdx) return null;
+    next.splice(insertIdx, 0, moved);
+    return next;
+  }
+
+  function generatePassphrase(wordCount = 6) {
     const count = Math.max(4, Math.min(8, wordCount | 0));
     const mask = WORDS.length - 1; // 511
     const buf = new Uint16Array(count);
@@ -91,15 +169,11 @@
       typeof m.ct === "string" &&
       Number.isInteger(m.iter) &&
       m.iter >= 100000 &&
-      m.iter <= 5000000
+      m.iter <= MAX_LOCK_ITER
     ) {
       return m;
     }
     return null;
-  }
-
-  function sameLock(a, b) {
-    return Boolean(a && b && a.saltB64 && a.saltB64 === b.saltB64 && a.iter === b.iter);
   }
 
   function matchesLockMeta(lockState, meta) {
@@ -120,55 +194,143 @@
     return new Uint8Array(await crypto.subtle.digest("SHA-256", data));
   }
 
-  async function deriveEntityKeys(kind, keyStr) {
-    if (typeof keyStr !== "string" || !keyStr) throw new Error("missing key");
-    if (keyStr.startsWith("r.")) {
-      return { readOnly: true, outerKey: null, editKey: null, writeToken: null };
+  async function derivePassphraseKey(passphrase, saltBytes, iter) {
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(passphrase),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+    return crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: saltBytes, iterations: iter, hash: "SHA-256" },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+
+  async function deriveChildReadKeyB64(childKind, keyStr) {
+    if (typeof keyStr !== "string") return "";
+    const label = childKind === "pile" ? "coopad:pile-read:" : "coopad:read:";
+    if (keyStr.startsWith("e.")) {
+      const seedBytes = fromB64Url(keyStr.slice(2));
+      if (seedBytes.length !== 32) return "";
+      const readKeyBytes = await sha256Labeled(label, seedBytes);
+      return "r." + toB64Url(readKeyBytes);
     }
+    if (keyStr.startsWith("r.") && isValidRawKeyB64(keyStr.slice(2))) {
+      return keyStr;
+    }
+    // Legacy raw keys have no server-enforced read-only key; never leak them to view-only containers.
+    return "";
+  }
+
+  async function deriveScopedKeys(kind, keyStr) {
+    if (typeof keyStr !== "string" || !keyStr) throw new Error("missing key");
+    const prefix = kind === "box" ? "coopad:box-" : kind === "pile" ? "coopad:pile-" : "coopad:";
+    const hasEditBox = kind === "pile" || kind === "box";
+
     if (keyStr.startsWith("e.")) {
       const seedBytes = fromB64Url(keyStr.slice(2));
       if (seedBytes.length !== 32) throw new Error("wrong key length");
-      if (kind === "pad") {
-        const readKeyBytes = await sha256Labeled("coopad:read:", seedBytes);
-        const tokenBytes = await sha256Labeled("coopad:write:", seedBytes);
-        const outerKey = await crypto.subtle.importKey(
-          "raw",
-          readKeyBytes,
-          { name: "AES-GCM" },
-          false,
-          ["encrypt", "decrypt"]
-        );
-        return { readOnly: false, outerKey, editKey: null, writeToken: tokenBytes };
-      }
-      const readKeyBytes = await sha256Labeled("coopad:pile-read:", seedBytes);
-      const editKeyBytes = await sha256Labeled("coopad:pile-edit:", seedBytes);
-      const tokenBytes = await sha256Labeled("coopad:pile-write:", seedBytes);
-      const outerKey = await crypto.subtle.importKey(
+      const readKeyBytes = await sha256Labeled(prefix + "read:", seedBytes);
+      const tokenBytes = await sha256Labeled(prefix + "write:", seedBytes);
+      const readKey = await crypto.subtle.importKey(
         "raw",
         readKeyBytes,
         { name: "AES-GCM" },
         false,
         ["encrypt", "decrypt"]
       );
-      const editKey = await crypto.subtle.importKey(
+      let editKey = null;
+      if (hasEditBox) {
+        const editKeyBytes = await sha256Labeled(prefix + "edit:", seedBytes);
+        editKey = await crypto.subtle.importKey(
+          "raw",
+          editKeyBytes,
+          { name: "AES-GCM" },
+          false,
+          ["encrypt", "decrypt"]
+        );
+      }
+      return {
+        key: readKey,
+        readKey,
+        outerKey: readKey,
+        editKey,
+        readKeyB64: toB64Url(readKeyBytes),
+        writeToken: tokenBytes,
+        readOnly: false,
+        canShareReadOnly: true,
+      };
+    }
+
+    if (keyStr.startsWith("r.")) {
+      const rawKey = keyStr.slice(2);
+      const readKeyBytes = fromB64Url(rawKey);
+      if (readKeyBytes.length !== 32) throw new Error("wrong key length");
+      const readKey = await crypto.subtle.importKey(
         "raw",
-        editKeyBytes,
+        readKeyBytes,
         { name: "AES-GCM" },
         false,
-        ["encrypt", "decrypt"]
+        ["decrypt"]
       );
-      return { readOnly: false, outerKey, editKey, writeToken: tokenBytes };
+      return {
+        key: readKey,
+        readKey,
+        outerKey: null,
+        editKey: null,
+        readKeyB64: rawKey,
+        writeToken: null,
+        readOnly: true,
+        canShareReadOnly: false,
+      };
     }
+
     const rawBytes = fromB64Url(keyStr);
     if (rawBytes.length !== 32) throw new Error("wrong key length");
-    const outerKey = await crypto.subtle.importKey(
+    const readKey = await crypto.subtle.importKey(
       "raw",
       rawBytes,
       { name: "AES-GCM" },
       false,
       ["encrypt", "decrypt"]
     );
-    return { readOnly: false, outerKey, editKey: null, writeToken: null };
+    return {
+      key: readKey,
+      readKey,
+      outerKey: readKey,
+      editKey: null,
+      readKeyB64: "",
+      writeToken: null,
+      readOnly: false,
+      canShareReadOnly: false,
+    };
+  }
+
+  function aadForKind(kind, id) {
+    if (kind === "box") {
+      return {
+        outer: enc.encode("box|" + id),
+        lock: enc.encode("box-lock|" + id),
+        edit: enc.encode("box-edit|" + id),
+      };
+    }
+    if (kind === "pile") {
+      return {
+        outer: enc.encode("pile|" + id),
+        lock: enc.encode("pile-lock|" + id),
+        edit: enc.encode("pile-edit|" + id),
+      };
+    }
+    return {
+      outer: enc.encode(id),
+      lock: enc.encode(id + "|lock"),
+      edit: null,
+    };
   }
 
   async function extractPilePadsFromBody(body, pileId, editKey) {
@@ -213,19 +375,21 @@
 
   async function makeEmptyEntityBody(kind, id, editKey) {
     if (kind === "pad") return { b: "" };
-    if (editKey) {
+    const listField = kind === "box" ? "piles" : "pads";
+    const editAad = aadForKind(kind, id).edit;
+    if (editKey && editAad) {
       const editIv = new Uint8Array(12);
       crypto.getRandomValues(editIv);
       const editCt = new Uint8Array(
         await crypto.subtle.encrypt(
-          { name: "AES-GCM", iv: editIv, additionalData: enc.encode("pile-edit|" + id) },
+          { name: "AES-GCM", iv: editIv, additionalData: editAad },
           editKey,
           enc.encode(JSON.stringify({ keys: {} }))
         )
       );
-      return { v: 2, pads: [], editBox: { iv: toB64Url(editIv), ct: toB64Url(editCt) } };
+      return { v: 2, [listField]: [], editBox: { iv: toB64Url(editIv), ct: toB64Url(editCt) } };
     }
-    return { pads: [] };
+    return kind === "box" ? { v: 1, piles: [] } : { pads: [] };
   }
 
   async function encryptOuter(envObj, outerKey, outerAadBytes) {
@@ -244,6 +408,51 @@
     return out;
   }
 
+  async function wrapWithLock(bodyObj, activeLock, lockAadBytes) {
+    if (!activeLock || !activeLock.key || !activeLock.saltB64) {
+      return { env: bodyObj, lockMeta: null };
+    }
+    const innerIv = new Uint8Array(12);
+    crypto.getRandomValues(innerIv);
+    const innerCt = new Uint8Array(
+      await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: innerIv, additionalData: lockAadBytes },
+        activeLock.key,
+        enc.encode(JSON.stringify(bodyObj))
+      )
+    );
+    const lockMeta = {
+      kdf: LOCK_KDF,
+      iter: activeLock.iter,
+      salt: activeLock.saltB64,
+      iv: toB64Url(innerIv),
+      ct: toB64Url(innerCt),
+    };
+    return { env: { lock: lockMeta }, lockMeta };
+  }
+
+  async function decryptEditKeysMap(editBox, editKey, editAadBytes) {
+    if (
+      !editKey ||
+      !editAadBytes ||
+      !editBox ||
+      typeof editBox.iv !== "string" ||
+      typeof editBox.ct !== "string"
+    ) {
+      return null;
+    }
+    const editIv = fromB64Url(editBox.iv);
+    const editCt = fromB64Url(editBox.ct);
+    if (editIv.length !== 12 || editCt.length < 16) return null;
+    const editPlain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: editIv, additionalData: editAadBytes },
+      editKey,
+      editCt
+    );
+    const editObj = JSON.parse(dec.decode(editPlain));
+    return editObj && editObj.keys && typeof editObj.keys === "object" ? editObj.keys : null;
+  }
+
   // Pure cryptographic state transition for cascading a lock/unlock onto a Pad or Pile.
   // Never mutates the entity's inner body and never overwrites a child's custom passphrase.
   async function transformEntityCiphertext({
@@ -255,8 +464,9 @@
     targetLock = null,
     prevLock = null,
   }) {
-    const outerAadBytes = enc.encode(kind === "pile" ? "pile|" + id : id);
-    const lockAadBytes = enc.encode(kind === "pile" ? "pile-lock|" + id : id + "|lock");
+    const aads = aadForKind(kind, id);
+    const outerAadBytes = aads.outer;
+    const lockAadBytes = aads.lock;
 
     let parsed = null;
     const isEmpty = !ciphertext || ciphertext.length === 0;
@@ -296,26 +506,8 @@
 
       const body = parsed || (await makeEmptyEntityBody(kind, id, editKey));
       const pads = kind === "pile" ? await extractPilePadsFromBody(body, id, editKey) : [];
-
-      const innerIv = new Uint8Array(12);
-      crypto.getRandomValues(innerIv);
-      const innerCt = new Uint8Array(
-        await crypto.subtle.encrypt(
-          { name: "AES-GCM", iv: innerIv, additionalData: lockAadBytes },
-          targetLock.key,
-          enc.encode(JSON.stringify(body))
-        )
-      );
-      const lockedEnv = {
-        lock: {
-          kdf: LOCK_KDF,
-          iter: targetLock.iter,
-          salt: targetLock.saltB64,
-          iv: toB64Url(innerIv),
-          ct: toB64Url(innerCt),
-        },
-      };
-      const outCt = await encryptOuter(lockedEnv, outerKey, outerAadBytes);
+      const { env } = await wrapWithLock(body, targetLock, lockAadBytes);
+      const outCt = await encryptOuter(env, outerKey, outerAadBytes);
       return { action: "save", ciphertext: outCt, pads };
     }
 
@@ -345,8 +537,14 @@
     return new Promise((r) => setTimeout(r, ms));
   }
 
+  function routePrefixForKind(kind) {
+    if (kind === "box") return "/box";
+    if (kind === "pile") return "/pile";
+    return "";
+  }
+
   async function fetchSessionTicket(kind, id) {
-    const url = (kind === "pile" ? "/pile/session/" : "/session/") + encodeURIComponent(id);
+    const url = routePrefixForKind(kind) + "/session/" + encodeURIComponent(id);
     let backoff = 600;
     for (let attempt = 0; attempt < 5; attempt++) {
       const res = await fetch(url, {
@@ -384,17 +582,123 @@
     return frame;
   }
 
+  // Ensures a newly created `#e.` entity has version >= 1 and its `write_hash` registered on the
+  // server immediately so read-only (`#r.`) viewers can never claim write ownership via TOFU.
+  async function ensureEntityInitialized({ kind, id, k, activeLock = null }) {
+    const derived = await deriveScopedKeys(kind, k);
+    if (derived.readOnly || !derived.outerKey || !derived.writeToken) {
+      return { status: "skipped" };
+    }
+
+    const ticket = await fetchSessionTicket(kind, id);
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const wsPath = routePrefixForKind(kind) + "/ws/" + encodeURIComponent(id);
+    const wsUrl = proto + "//" + location.host + wsPath + "?t=" + encodeURIComponent(ticket);
+
+    return new Promise((resolve, reject) => {
+      const socket = new WebSocket(wsUrl);
+      socket.binaryType = "arraybuffer";
+      let settled = false;
+      let rateRetries = 0;
+      let lastFrame = null;
+
+      const timer = setTimeout(() => {
+        finish(new Error("timeout"));
+      }, 15000);
+
+      function finish(err, result) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          socket.onclose = null;
+          socket.onmessage = null;
+          socket.onerror = null;
+          socket.close();
+        } catch (_) {}
+        if (err) reject(err);
+        else resolve(result);
+      }
+
+      socket.onmessage = async (ev) => {
+        if (!(ev.data instanceof ArrayBuffer) || settled) return;
+        const buf = new Uint8Array(ev.data);
+        if (buf.length < 1) return;
+        const msgKind = buf[0];
+        const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+
+        if (msgKind === MSG_STATE && buf.length >= 29) {
+          const version = Number(dv.getBigUint64(1, false));
+          if (version > 0) {
+            if (activeLock && activeLock.key && activeLock.saltB64) {
+              try {
+                const res = await transformEntityCiphertext({
+                  kind,
+                  id,
+                  outerKey: derived.outerKey,
+                  editKey: derived.editKey,
+                  ciphertext: buf.subarray(29),
+                  targetLock: activeLock,
+                });
+                if (res.action === "save" && socket.readyState === WebSocket.OPEN) {
+                  lastFrame = buildSaveFrame(version, derived.writeToken, res.ciphertext);
+                  socket.send(lastFrame);
+                  return;
+                }
+              } catch (_) {}
+            }
+            finish(null, { status: "already-initialized" });
+            return;
+          }
+
+          try {
+            const aads = aadForKind(kind, id);
+            const body = await makeEmptyEntityBody(kind, id, derived.editKey);
+            const { env } = await wrapWithLock(body, activeLock, aads.lock);
+            const ct = await encryptOuter(env, derived.outerKey, aads.outer);
+            lastFrame = buildSaveFrame(0, derived.writeToken, ct);
+            if (socket.readyState === WebSocket.OPEN) {
+              socket.send(lastFrame);
+            } else {
+              finish(new Error("socket closed"));
+            }
+          } catch (err) {
+            finish(err);
+          }
+        } else if (msgKind === MSG_ACK || msgKind === MSG_CONFLICT) {
+          finish(null, { status: "initialized" });
+        } else if (msgKind === MSG_ERROR) {
+          const msg = dec.decode(buf.subarray(1));
+          if (/rate limit|too many/i.test(msg) && ++rateRetries <= 3 && lastFrame) {
+            setTimeout(() => {
+              if (!settled && socket.readyState === WebSocket.OPEN) {
+                socket.send(lastFrame);
+              }
+            }, 2100);
+            return;
+          }
+          finish(new Error(msg || "server error"));
+        }
+      };
+
+      socket.onerror = () => finish(new Error("ws error"));
+      socket.onclose = () => {
+        if (!settled) finish(new Error("ws closed"));
+      };
+    });
+  }
+
   // Opens a single short-lived WS to one Pad or Pile, applies transformEntityCiphertext
   // with conflict & rate-limit retry, and closes the socket immediately.
   async function cascadeSingleEntity({ kind, id, k, targetLock = null, prevLock = null }) {
-    const derived = await deriveEntityKeys(kind, k);
+    const derived = await deriveScopedKeys(kind, k);
     if (derived.readOnly || !derived.outerKey) {
       return { status: "skipped", pads: [] };
     }
 
     const ticket = await fetchSessionTicket(kind, id);
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const wsPath = (kind === "pile" ? "/pile/ws/" : "/ws/") + encodeURIComponent(id);
+    const wsPath = routePrefixForKind(kind) + "/ws/" + encodeURIComponent(id);
     const wsUrl = proto + "//" + location.host + wsPath + "?t=" + encodeURIComponent(ticket);
 
     return new Promise((resolve, reject) => {
@@ -476,7 +780,7 @@
           finish(null, { status: "updated", pads: lastPads });
         } else if (msgKind === MSG_ERROR) {
           const msg = dec.decode(buf.subarray(1));
-          if (/too many/i.test(msg) && ++rateRetries <= 3 && lastFrame) {
+          if (/rate limit|too many/i.test(msg) && ++rateRetries <= 3 && lastFrame) {
             setTimeout(() => {
               if (!settled && socket.readyState === WebSocket.OPEN) {
                 socket.send(lastFrame);
@@ -647,9 +951,7 @@
     return new Promise((resolve) => {
       let ch = null;
       let done = false;
-      const reqBytes = new Uint8Array(8);
-      crypto.getRandomValues(reqBytes);
-      const reqId = toB64Url(reqBytes);
+      const reqId = randomB64Url(8);
 
       const finish = (val) => {
         if (done) return;
@@ -679,10 +981,158 @@
     });
   }
 
-  const COPY_ICON =
-    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-  const CHECK_ICON =
-    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+  function createToastController(toastEl, durationMs = 2000) {
+    let toastTimer = null;
+    return function showToast(msg, anchorEl) {
+      if (!toastEl) return;
+      toastEl.innerHTML = ICONS.TOAST_CHECK;
+      const span = document.createElement("span");
+      span.textContent = msg;
+      toastEl.appendChild(span);
+      const pad = 12;
+      const w = toastEl.offsetWidth;
+      const h = toastEl.offsetHeight;
+      let left = (window.innerWidth - w) / 2;
+      let top = 16;
+      if (anchorEl && anchorEl.getBoundingClientRect) {
+        const r = anchorEl.getBoundingClientRect();
+        if (r.width > 0 || r.height > 0) {
+          left = r.left + r.width / 2 - w / 2;
+          top = r.top - h - 14;
+        }
+      }
+      left = Math.max(pad, Math.min(window.innerWidth - w - pad, left));
+      top = Math.max(pad, Math.min(window.innerHeight - h - pad, top));
+      toastEl.style.left = Math.round(left) + "px";
+      toastEl.style.top = Math.round(top) + "px";
+      toastEl.classList.add("show");
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toastEl.classList.remove("show");
+        toastTimer = null;
+      }, durationMs);
+    };
+  }
+
+  async function copyOrShareUrl({
+    url,
+    title = "coopad",
+    copiedMsg = "Link copied",
+    showToast = null,
+    anchorEl = null,
+    promptLabel = "Copy this private URL:",
+  }) {
+    const isTouchDevice =
+      (typeof window !== "undefined" &&
+        window.matchMedia &&
+        window.matchMedia("(pointer: coarse)").matches) ||
+      /Android|iPhone|iPad|iPod/i.test((typeof navigator !== "undefined" && navigator.userAgent) || "");
+    if (isTouchDevice && typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({ title, url });
+        if (copiedMsg && showToast) showToast(copiedMsg, anchorEl);
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      if (showToast) showToast(copiedMsg, anchorEl);
+    } catch (_) {
+      prompt(promptLabel, url);
+    }
+  }
+
+  function bindBackdropClose(dialogEl, onBackdropClick) {
+    if (!dialogEl) return;
+    let backdropDown = false;
+    dialogEl.addEventListener("pointerdown", (e) => {
+      backdropDown = e.target === dialogEl;
+    });
+    dialogEl.addEventListener("click", (e) => {
+      if (backdropDown && e.target === dialogEl) {
+        onBackdropClick();
+      }
+      backdropDown = false;
+    });
+  }
+
+  function bindHoldToConfirm({
+    dialogEl,
+    closeBtn,
+    cancelBtn,
+    confirmBtn,
+    holdMs = 900,
+    onConfirm,
+  }) {
+    let pendingId = "";
+    let holdTimer = null;
+
+    function cancelHold() {
+      if (holdTimer) {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+      confirmBtn.classList.remove("holding");
+    }
+
+    function close() {
+      cancelHold();
+      pendingId = "";
+      if (dialogEl.open) dialogEl.close();
+    }
+
+    function startHold() {
+      if (!pendingId || holdTimer) return;
+      confirmBtn.classList.add("holding");
+      holdTimer = setTimeout(() => {
+        holdTimer = null;
+        const id = pendingId;
+        close();
+        if (id) onConfirm(id);
+      }, holdMs);
+    }
+
+    function open(id) {
+      cancelHold();
+      pendingId = id;
+      if (!dialogEl.open) dialogEl.showModal();
+      cancelBtn.focus();
+    }
+
+    closeBtn.addEventListener("click", close);
+    cancelBtn.addEventListener("click", close);
+    dialogEl.addEventListener("close", () => {
+      cancelHold();
+      pendingId = "";
+    });
+    bindBackdropClose(dialogEl, close);
+
+    confirmBtn.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      startHold();
+    });
+    confirmBtn.addEventListener("pointerup", cancelHold);
+    confirmBtn.addEventListener("pointerleave", cancelHold);
+    confirmBtn.addEventListener("pointercancel", cancelHold);
+    confirmBtn.addEventListener("blur", cancelHold);
+    confirmBtn.addEventListener("contextmenu", (e) => e.preventDefault());
+    confirmBtn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        if (!e.repeat) startHold();
+      }
+    });
+    confirmBtn.addEventListener("keyup", (e) => {
+      if (e.key === "Enter" || e.key === " ") cancelHold();
+    });
+    window.addEventListener("pointerup", cancelHold);
+    window.addEventListener("pointercancel", cancelHold);
+
+    return { open, close, cancelHold };
+  }
 
   function bindPassphraseGenerator({
     genBtn,
@@ -699,7 +1149,7 @@
         copyTimer = null;
       }
       if (copyBtn) {
-        copyBtn.innerHTML = COPY_ICON;
+        copyBtn.innerHTML = ICONS.COPY;
         copyBtn.classList.remove("copied");
         copyBtn.title = "Copy passphrase";
         copyBtn.setAttribute("aria-label", "Copy passphrase");
@@ -709,7 +1159,7 @@
     if (genBtn) {
       genBtn.addEventListener("click", () => {
         resetCopyIndicator();
-        const phrase = generatePassphrase(5);
+        const phrase = generatePassphrase(6);
         passInput.value = phrase;
         confirmInput.value = phrase;
         if (setVisibility) setVisibility(true);
@@ -731,7 +1181,7 @@
           passInput.select();
         }
         if (ok) {
-          copyBtn.innerHTML = CHECK_ICON;
+          copyBtn.innerHTML = ICONS.CHECK;
           copyBtn.classList.add("copied");
           copyBtn.title = "Copied!";
           copyBtn.setAttribute("aria-label", "Passphrase copied");
@@ -743,21 +1193,57 @@
     return resetCopyIndicator;
   }
 
-  window.CoopadLock = {
+  const api = {
+    MSG_STATE,
+    MSG_PEERS,
+    MSG_ACK,
+    MSG_ERROR,
+    MSG_CONFLICT,
+    MSG_STATE_AUTH,
+    MIN_PASSPHRASE_LEN,
     LOCK_KDF,
     LOCK_ITER,
+    MAX_LOCK_ITER,
     WORDS,
+    ICONS,
+    toB64Url,
+    fromB64Url,
+    randomB64Url,
+    isValidId,
+    isValidRawKeyB64,
+    isValidKeyB64,
+    formatTs,
+    reorderById,
     generatePassphrase,
     extractLockMeta,
-    sameLock,
     matchesLockMeta,
-    deriveEntityKeys,
+    sha256Labeled,
+    derivePassphraseKey,
+    deriveChildReadKeyB64,
+    deriveScopedKeys,
+    deriveEntityKeys: deriveScopedKeys,
+    aadForKind,
+    encryptOuter,
+    wrapWithLock,
+    decryptEditKeysMap,
+    buildSaveFrame,
     transformEntityCiphertext,
+    ensureEntityInitialized,
     cascadeSingleEntity,
     cascadeLockToPads,
     cascadeLockToBox,
     registerParentResponder,
     requestParentLock,
+    createToastController,
+    copyOrShareUrl,
+    bindBackdropClose,
+    bindHoldToConfirm,
     bindPassphraseGenerator,
   };
+
+  const root = typeof window !== "undefined" && window ? window : globalThis;
+  root.CoopadLock = api;
+  if (typeof globalThis !== "undefined" && globalThis) {
+    globalThis.CoopadLock = api;
+  }
 })();

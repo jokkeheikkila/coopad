@@ -1,7 +1,7 @@
 {
   "name": "coopad",
   "short_name": "coopad",
-  "description": "Private real-time collaborative notepad with vector drawing",
+  "description": "Private real-time collaborative Markdown notepad",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

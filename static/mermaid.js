@@ -2,6 +2,10 @@
   "use strict";
 
   let svgIdSeq = 0;
+  const MAX_FLOW_NODES = 150;
+  const MAX_FLOW_EDGES = 300;
+  const MAX_SEQ_PARTICIPANTS = 60;
+  const MAX_SEQ_STEPS = 250;
 
   function esc(str) {
     return String(str == null ? "" : str)
@@ -109,10 +113,16 @@
     const nodes = [];
     const edges = [];
 
+    let tooLarge = false;
+
     function upsertNode(tok) {
-      if (!tok || !tok.id) return null;
+      if (!tok || !tok.id || tooLarge) return null;
       let existing = nodeMap.get(tok.id);
       if (!existing) {
+        if (nodes.length >= MAX_FLOW_NODES) {
+          tooLarge = true;
+          return null;
+        }
         existing = {
           id: tok.id,
           label: tok.label || tok.id,
@@ -194,10 +204,13 @@
           const arrowStart = em.op.startsWith("<");
           for (const fp of fromParts) {
             const fn = upsertNode(parseNodeToken(fp));
+            if (tooLarge) return null;
             if (!fn) continue;
             for (const tp of toParts) {
               const tn = upsertNode(parseNodeToken(tp));
+              if (tooLarge) return null;
               if (!tn) continue;
+              if (edges.length >= MAX_FLOW_EDGES) return null;
               edges.push({
                 from: fn.id,
                 to: tn.id,
@@ -212,7 +225,7 @@
       }
     }
 
-    if (!headerFound) return null;
+    if (tooLarge || !headerFound) return null;
     return { type: "flowchart", dir, nodes, edges };
   }
 
@@ -761,11 +774,17 @@
     const participants = [];
     const steps = [];
 
+    let tooLarge = false;
+
     function ensurePart(id, label) {
       const cleanId = id.trim();
-      if (!cleanId) return null;
+      if (!cleanId || tooLarge) return null;
       let p = partMap.get(cleanId);
       if (!p) {
+        if (participants.length >= MAX_SEQ_PARTICIPANTS) {
+          tooLarge = true;
+          return null;
+        }
         p = { id: cleanId, label: (label || cleanId).trim() };
         partMap.set(cleanId, p);
         participants.push(p);
@@ -789,13 +808,18 @@
       const pm = /^(?:participant|actor)\s+([^\s]+)(?:\s+as\s+(.+))?$/i.exec(line);
       if (pm) {
         ensurePart(pm[1], pm[2] || pm[1]);
+        if (tooLarge) return null;
         continue;
       }
 
       const nm = /^Note\s+(left of|right of|over)\s+([^:]+):\s*(.*)$/i.exec(line);
       if (nm) {
+        if (steps.length >= MAX_SEQ_STEPS) return null;
         const targets = nm[2].split(",").map((t) => t.trim()).filter(Boolean);
-        for (const t of targets) ensurePart(t);
+        for (const t of targets) {
+          ensurePart(t);
+          if (tooLarge) return null;
+        }
         steps.push({
           kind: "note",
           pos: nm[1].toLowerCase(),
@@ -807,8 +831,10 @@
 
       const mm = /^([^\s-]+)\s*(-->>|->>|-->|->|--x|-x)\s*([^\s:]+)\s*:\s*(.*)$/.exec(line);
       if (mm) {
+        if (steps.length >= MAX_SEQ_STEPS) return null;
         const from = ensurePart(mm[1]);
         const to = ensurePart(mm[3]);
+        if (tooLarge) return null;
         if (from && to) {
           steps.push({
             kind: "msg",
@@ -822,7 +848,7 @@
       }
     }
 
-    if (!headerFound) return null;
+    if (tooLarge || !headerFound) return null;
     return { type: "sequence", participants, steps };
   }
 
@@ -1067,6 +1093,10 @@
   }
 
   window.CoopadMermaid = {
+    MAX_FLOW_NODES,
+    MAX_FLOW_EDGES,
+    MAX_SEQ_PARTICIPANTS,
+    MAX_SEQ_STEPS,
     parseFlowchart,
     generateFlowchart,
     parseSequence,

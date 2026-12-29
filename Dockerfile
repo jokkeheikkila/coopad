@@ -15,7 +15,7 @@ RUN mkdir -p src \
 COPY src ./src
 COPY static ./static
 RUN rm -rf target/x86_64-unknown-linux-musl/release/.fingerprint/coopad-* \
-    && touch src/lib.rs src/main.rs static/index.html static/style.css static/diagrams.js static/app.js static/favicon.svg static/manifest.webmanifest \
+    && touch src/lib.rs src/main.rs \
     && cargo build --release --target x86_64-unknown-linux-musl \
     && mkdir -p /data \
     && chown 10001:10001 /data

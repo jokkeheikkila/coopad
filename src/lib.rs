@@ -13,7 +13,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use bytes::{BufMut, Bytes, BytesMut};
-use sha1::{Digest, Sha1};
 use tokio::sync::broadcast;
 
 use crate::db::{Db, DbError, SaveOutcome, StoreTable};
@@ -95,6 +94,8 @@ const PREVIEW_PAD_HTML: &str = "\
 const PERMISSIONS_POLICY: &str =
     "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()";
 const CSP_HEADER: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const SVG_CSP_HEADER: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+const HSTS_HEADER: &str = "max-age=63072000; includeSubDomains";
 
 static PAD_HTML: OnceLock<String> = OnceLock::new();
 static PILE_INDEX_HTML: OnceLock<String> = OnceLock::new();
@@ -326,7 +327,7 @@ fn asset_response(headers: &HeaderMap, content_type: &'static str, cache: &'stat
     if !validate_static_asset(headers) {
         return forbidden_response();
     }
-    (
+    let mut resp = (
         [
             (header::CONTENT_TYPE, content_type),
             (header::CACHE_CONTROL, cache),
@@ -335,7 +336,14 @@ fn asset_response(headers: &HeaderMap, content_type: &'static str, cache: &'stat
         ],
         body,
     )
-        .into_response()
+        .into_response();
+    if content_type.starts_with("image/svg+xml") {
+        resp.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(SVG_CSP_HEADER),
+        );
+    }
+    resp
 }
 
 async fn serve_manifest(headers: HeaderMap) -> Response {
@@ -508,6 +516,12 @@ fn html_response(headers: &HeaderMap, state: &AppState, is_pad: bool, body: &'st
     )
         .into_response();
 
+    if secure {
+        resp.headers_mut().insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static(HSTS_HEADER),
+        );
+    }
     if let Ok(val) = HeaderValue::from_str(&cookie) {
         resp.headers_mut().insert(header::SET_COOKIE, val);
     }
@@ -561,11 +575,11 @@ async fn serve_box(
 
 pub fn extract_client_ip(headers: &HeaderMap, addr: SocketAddr, trust_proxy: bool) -> IpAddr {
     if trust_proxy {
-        // Behind a single trusted reverse proxy, the rightmost X-Forwarded-For entry
-        // is the direct peer address appended by the proxy. Slice raw bytes from the
-        // last comma so malformed UTF-8 in attacker-controlled prefixes cannot force
-        // a fallback to the proxy container's own IP.
-        if let Some(xff) = headers.get("x-forwarded-for") {
+        // Behind a single trusted reverse proxy, inspect the final X-Forwarded-For header line
+        // and its rightmost comma-separated entry (appended by the proxy). Slice raw bytes from
+        // the last comma so malformed UTF-8 in attacker-controlled prefixes cannot force a
+        // fallback to the proxy container's own IP.
+        if let Some(xff) = headers.get_all("x-forwarded-for").iter().next_back() {
             if let Some(last_part) = xff.as_bytes().rsplit(|&b| b == b',').next() {
                 if let Ok(s) = std::str::from_utf8(last_part) {
                     if let Ok(ip) = s.trim().parse::<IpAddr>() {
@@ -641,6 +655,12 @@ fn create_scoped_session(
     )
         .into_response();
 
+    if secure {
+        resp.headers_mut().insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static(HSTS_HEADER),
+        );
+    }
     if let Ok(val) = HeaderValue::from_str(&cookie) {
         resp.headers_mut().insert(header::SET_COOKIE, val);
     }
@@ -783,15 +803,14 @@ async fn handle_socket(
             incoming = socket.recv() => {
                 match incoming {
                     Some(Ok(Message::Binary(data))) => {
-                        let (expected_version, write_hash, ciphertext) = if data.len() >= 9 && data[0] == MSG_STATE {
+                        let (expected_version, write_token, ciphertext) = if data.len() >= 9 && data[0] == MSG_STATE {
                             let ver = u64::from_be_bytes(data[1..9].try_into().expect("8-byte version"));
                             (ver, None, data.slice(9..))
                         } else if data.len() >= 9 + WRITE_TOKEN_BYTES && data[0] == MSG_STATE_AUTH {
                             let ver = u64::from_be_bytes(data[1..9].try_into().expect("8-byte version"));
-                            let digest = Sha1::digest(&data[9..9 + WRITE_TOKEN_BYTES]);
-                            let mut hash = [0u8; 20];
-                            hash.copy_from_slice(&digest);
-                            (ver, Some(hash), data.slice(9 + WRITE_TOKEN_BYTES..))
+                            let mut tok = [0u8; WRITE_TOKEN_BYTES];
+                            tok.copy_from_slice(&data[9..9 + WRITE_TOKEN_BYTES]);
+                            (ver, Some(tok), data.slice(9 + WRITE_TOKEN_BYTES..))
                         } else {
                             let _ = socket.send(Message::Binary(encode_error("invalid message"))).await;
                             continue;
@@ -820,7 +839,7 @@ async fn handle_socket(
                                 record_id.clone(),
                                 expected_version,
                                 ciphertext.to_vec(),
-                                write_hash,
+                                write_token,
                             )
                             .await
                         {

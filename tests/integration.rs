@@ -1382,7 +1382,142 @@ async fn box_routing_session_isolation_and_ws_relay() {
     assert_eq!(stats.pile_count, 0);
     assert_eq!(stats.box_count, 1);
     assert_eq!(stats.box_total_ciphertext_bytes, 72);
+    assert_eq!(stats.total_ciphertext_bytes, 72);
 
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+}
+
+#[tokio::test]
+async fn security_hardening_ipv6_prefix_multi_xff_hsts_and_sha256_write_hash_migration() {
+    use coopad::db::StoreTable;
+    use coopad::hub::{normalize_ip_key, Hub};
+    use sha1::{Digest, Sha1};
+
+    // 1. IPv6 /64 prefix bucketing and IPv4-mapped IPv6 canonicalization.
+    let v6_a: IpAddr = "2001:db8:abcd:1234::1".parse().unwrap();
+    let v6_b: IpAddr = "2001:db8:abcd:1234:ffff:1111:2222:3333".parse().unwrap();
+    let v6_other_subnet: IpAddr = "2001:db8:abcd:1235::1".parse().unwrap();
+    assert_eq!(normalize_ip_key(v6_a), normalize_ip_key(v6_b));
+    assert_ne!(normalize_ip_key(v6_a), normalize_ip_key(v6_other_subnet));
+
+    let v4: IpAddr = "203.0.113.5".parse().unwrap();
+    let v4_mapped: IpAddr = "::ffff:203.0.113.5".parse().unwrap();
+    assert_eq!(normalize_ip_key(v4), normalize_ip_key(v4_mapped));
+
+    let hub = Hub::new(1);
+    assert!(hub.try_acquire_ip(v6_a));
+    assert!(
+        !hub.try_acquire_ip(v6_b),
+        "second address in same IPv6 /64 subnet must share connection limit"
+    );
+    hub.release_ip(v6_b);
+    assert!(hub.try_acquire_ip(v6_b));
+
+    // 2. Multi-header X-Forwarded-For spoofing resistance: inspect final header line's rightmost IP.
+    let proxy_peer: SocketAddr = "172.18.0.2:44300".parse().unwrap();
+    let mut hdrs = HeaderMap::new();
+    hdrs.append("x-forwarded-for", HeaderValue::from_static("198.51.100.99"));
+    hdrs.append(
+        "x-forwarded-for",
+        HeaderValue::from_static("198.51.100.88, 203.0.113.77"),
+    );
+    assert_eq!(
+        extract_client_ip(&hdrs, proxy_peer, true),
+        "203.0.113.77".parse::<IpAddr>().unwrap(),
+        "must ignore attacker-injected earlier X-Forwarded-For header lines"
+    );
+
+    // 3. HSTS + Secure cookie behind HTTPS reverse proxy, plus SVG CSP header.
+    let db_path = temp_db_path("secharden");
+    let db = Db::open(&db_path).expect("open db");
+    let state = AppState::new(db.clone(), 4096, 10).with_trust_proxy(true);
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let https_nav = raw_http(
+        addr,
+        &format!(
+            "GET / HTTP/1.1\r\nHost: coopad.net\r\nUser-Agent: {BROWSER_UA}\r\nAccept: text/html\r\nX-Forwarded-Proto: http\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    let (nav_hdrs, _) = split_http_response(&https_nav);
+    let lower_hdrs = nav_hdrs.to_ascii_lowercase();
+    assert!(lower_hdrs.contains("strict-transport-security: max-age=63072000; includesubdomains"));
+    assert!(lower_hdrs.contains("; secure"), "HTTPS nav cookie must include Secure flag");
+
+    let svg_resp = raw_http(
+        addr,
+        &format!(
+            "GET /favicon.svg HTTP/1.1\r\nHost: coopad.net\r\nUser-Agent: {BROWSER_UA}\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    let (svg_hdrs, _) = split_http_response(&svg_resp);
+    assert!(svg_hdrs
+        .to_ascii_lowercase()
+        .contains("content-security-policy: default-src 'none'"));
+
+    // 4. Legacy 20-byte SHA-1 write_hash rows authenticate seamlessly and auto-upgrade to 32-byte SHA-256.
+    let legacy_id = "LegacySha1Pad1234567".to_string();
+    let token = [0x5Au8; 32];
+    let wrong_token = [0xA5u8; 32];
+    let legacy_sha1: [u8; 20] = Sha1::digest(token).into();
+    {
+        let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+        raw_conn
+            .execute(
+                "INSERT INTO pads (id, version, ciphertext, created_at, updated_at, last_accessed_at, write_hash)
+                 VALUES (?1, 1, ?2, 1700000000, 1700000000, 1700000000, ?3)",
+                rusqlite::params![&legacy_id, vec![0x11u8; 36], legacy_sha1.as_slice()],
+            )
+            .unwrap();
+    }
+
+    // Wrong token is still rejected on legacy 20-byte SHA-1 row.
+    let denied = db
+        .save_record(StoreTable::Pads, legacy_id.clone(), 1, vec![0x22u8; 36], Some(wrong_token))
+        .await
+        .unwrap();
+    assert_eq!(denied, SaveOutcome::Forbidden);
+
+    // Correct token succeeds and transparently migrates stored write_hash from 20B SHA-1 to 32B SHA-256.
+    let saved = db
+        .save_record(StoreTable::Pads, legacy_id.clone(), 1, vec![0x33u8; 36], Some(token))
+        .await
+        .unwrap();
+    assert!(matches!(saved, SaveOutcome::Saved { version: 2, .. }));
+    {
+        let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+        let upgraded_wh: Vec<u8> = raw_conn
+            .query_row(
+                "SELECT write_hash FROM pads WHERE id = ?1",
+                [&legacy_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(upgraded_wh.len(), 32, "write_hash must upgrade in-place to 32-byte SHA-256");
+    }
+
+    // Subsequent saves verify against the upgraded 32-byte SHA-256 write_hash.
+    let saved_again = db
+        .save_record(StoreTable::Pads, legacy_id.clone(), 2, vec![0x44u8; 36], Some(token))
+        .await
+        .unwrap();
+    assert!(matches!(saved_again, SaveOutcome::Saved { version: 3, .. }));
+
+    drop(db);
     let _ = std::fs::remove_file(&db_path);
     let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));

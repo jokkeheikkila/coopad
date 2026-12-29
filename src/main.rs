@@ -41,7 +41,11 @@ async fn main() {
             }
         };
         println!("coopad database stats ({})", db_path.display());
-        println!("  Pads:          {}", stats.pad_count);
+        println!(
+            "  Pads:          {} ({})",
+            stats.pad_count,
+            format_bytes(stats.pad_total_ciphertext_bytes)
+        );
         println!(
             "  Piles:         {} ({})",
             stats.pile_count,
