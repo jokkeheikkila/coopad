@@ -1,4 +1,5 @@
-FROM public.ecr.aws/docker/library/rust:1-alpine AS builder
+ARG RUST_IMAGE=mirror.gcr.io/library/rust:1-alpine
+FROM ${RUST_IMAGE} AS builder
 
 RUN apk add --no-cache musl-dev gcc
 
