@@ -1298,6 +1298,7 @@
       drawingJson = remoteDrawJson;
       applyTextPreservingCursor(remoteText, false);
       diagramCtrl.render();
+      maybeAutoOpenMobilePreview();
       // Eagerly persist version 1 (registering write_hash) on new editable pads in a pile
       // so read-only pile viewers cannot claim write ownership before the owner types.
       const eagerInitWriteHash = Boolean(isPileMode && version === 0 && writeToken && !readOnly);
@@ -2287,6 +2288,7 @@
   }
   let mdOpen = false;
   let mdPreferredOpen = false;
+  let mdPendingMobileAutoOpen = false;
   let mdPreferredW = null;
   let mdRenderRaf = 0;
   let mdRenderTimer = null;
@@ -2659,6 +2661,7 @@
 
     mdOpen = next;
     if (persist) {
+      mdPendingMobileAutoOpen = false;
       mdPreferredOpen = Boolean(open);
       try {
         localStorage.setItem(MD_OPEN_KEY, mdPreferredOpen ? "1" : "0");
@@ -2706,6 +2709,30 @@
       mdSavedCursor = null;
       mdPreviewUserScrolled = false;
       mdEditorInteracted = false;
+    }
+  }
+
+  function prepareMarkdownForOpenedPad() {
+    if (isMdSplitMode()) {
+      mdPendingMobileAutoOpen = false;
+      if (mdPreferredOpen && !mdOpen) setMarkdownOpen(true, false);
+    } else {
+      if (mdOpen) setMarkdownOpen(false, false);
+      mdPendingMobileAutoOpen = Boolean(mdPreferredOpen);
+    }
+  }
+
+  function maybeAutoOpenMobilePreview() {
+    if (!mdPendingMobileAutoOpen) return;
+    mdPendingMobileAutoOpen = false;
+    if (
+      !isMdSplitMode() &&
+      mdPreferredOpen &&
+      !mdOpen &&
+      !isViewBlocked() &&
+      editor.value.trim().length > 0
+    ) {
+      setMarkdownOpen(true, false);
     }
   }
 
@@ -3661,7 +3688,8 @@
         updateLockBtn();
         refreshStatus();
         lockDialog.close();
-        editor.focus();
+        maybeAutoOpenMobilePreview();
+        if (!mdOpen) editor.focus();
       } catch (_) {
         lockErrEl.textContent = "Incorrect passphrase.";
         lockPassInput.select();
@@ -3711,6 +3739,7 @@
     awaitingPassphrase = false;
     pendingLockedFrame = null;
     lastSyncedLockSalt = "";
+    mdPendingMobileAutoOpen = false;
     if (lockDialog.open) lockDialog.close();
     if (asciiPreviewState) {
       asciiPreviewState = null;
@@ -3822,7 +3851,7 @@
     updateLockBtn();
     updateMobileShareMenu();
     refreshStatus();
-    if (mdPreferredOpen && !mdOpen) setMarkdownOpen(true, false);
+    prepareMarkdownForOpenedPad();
     connect();
     return true;
   }
@@ -3853,6 +3882,7 @@
             updateLockBtn();
             refreshStatus();
             if (lockDialog.open && lockDialogMode === "unlock") lockDialog.close();
+            maybeAutoOpenMobilePreview();
           } catch (_) {}
         }
         return { status: "skipped" };
@@ -3985,7 +4015,7 @@
     }
     diagramCtrl.render();
     updateLockBtn();
-    if (mdPreferredOpen && !mdOpen) setMarkdownOpen(true, false);
+    prepareMarkdownForOpenedPad();
     if (document.visibilityState === "prerender") {
       document.addEventListener(
         "visibilitychange",
