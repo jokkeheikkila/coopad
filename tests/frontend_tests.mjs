@@ -7,6 +7,7 @@ const asciiJs = fs.readFileSync(new URL("../static/ascii.js", import.meta.url), 
 const diagramsJs = fs.readFileSync(new URL("../static/diagrams.js", import.meta.url), "utf8");
 const mermaidJs = fs.readFileSync(new URL("../static/mermaid.js", import.meta.url), "utf8");
 const markdownJs = fs.readFileSync(new URL("../static/markdown.js", import.meta.url), "utf8");
+const pdfJs = fs.readFileSync(new URL("../static/pdf.js", import.meta.url), "utf8");
 const appJs = fs.readFileSync(new URL("../static/app.js", import.meta.url), "utf8");
 const pileJs = fs.readFileSync(new URL("../static/pile.js", import.meta.url), "utf8");
 const boxJs = fs.readFileSync(new URL("../static/box.js", import.meta.url), "utf8");
@@ -17,6 +18,7 @@ new Function(asciiJs);
 new Function(diagramsJs);
 new Function(mermaidJs);
 new Function(markdownJs);
+new Function(pdfJs);
 new Function(appJs);
 new Function(pileJs);
 new Function(boxJs);
@@ -2045,6 +2047,114 @@ async function makeKey() {
   const hugeMd = md.renderMarkdown("```mermaid\n" + hugeCode + "\n```");
   assert.ok(hugeMd.includes('<code class="language-mermaid">'));
   assert.ok(!hugeMd.includes("data-mermaid-src="), "oversized Mermaid block must not be hydrated");
+}
+
+// Client-side PDF file generator tests (static/pdf.js)
+{
+  const pdfWin = {};
+  new Function("window", pdfJs)(pdfWin);
+  const pdfMod = pdfWin.CoopadPdf;
+  assert.ok(pdfMod);
+
+  // WinAnsi encoding preserves ASCII, Finnish Latin-1 (ÄäÖöÅå), Euro (€), em-dash (—), and transliterates arrows
+  const encoded = pdfMod.encodeWinAnsi("Hyvää yötä € — A→B");
+  assert.ok(encoded.includes(0xe4), "ä should encode as 0xE4");
+  assert.ok(encoded.includes(0xf6), "ö should encode as 0xF6");
+  assert.ok(encoded.includes(0x80), "€ should encode as WinAnsi 0x80");
+  assert.ok(encoded.includes(0x97), "— should encode as WinAnsi 0x97");
+  const encodedStr = Buffer.from(encoded).toString("latin1");
+  assert.ok(encodedStr.includes("A->B"), "arrow should transliterate to ->");
+
+  // Full document build with headings, inline styles, links, code, blockquote, lists, table, and image
+  const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+  const blocks = [
+    { type: "heading", level: 1, runs: [{ text: "Coopad PDF Test (ÄäÖöÅå)" }] },
+    {
+      type: "paragraph",
+      runs: [
+        { text: "Normal " },
+        { text: "bold", bold: true },
+        { text: " " },
+        { text: "italic", italic: true },
+        { text: " " },
+        { text: "code()", code: true },
+        { text: " " },
+        { text: "struck", strike: true },
+        { text: " " },
+        { text: "coopad.net", href: "https://coopad.net" },
+      ],
+    },
+    { type: "hr" },
+    { type: "blockquote", blocks: [{ type: "paragraph", runs: [{ text: "Quoted note" }] }] },
+    { type: "code", lang: "js", code: "const x = 1;\nconsole.log(x);" },
+    {
+      type: "list",
+      ordered: false,
+      items: [
+        { isTask: true, checked: true, runs: [{ text: "Done task" }], blocks: [] },
+        { isTask: true, checked: false, runs: [{ text: "Open task" }], blocks: [] },
+      ],
+    },
+    {
+      type: "table",
+      headers: [[{ text: "Col A" }], [{ text: "Col B" }]],
+      aligns: ["left", "right"],
+      rows: [[[{ text: "Val 1" }], [{ text: "42" }]]],
+    },
+    {
+      type: "image",
+      jpegBytes: fakeJpeg,
+      width: 400,
+      height: 200,
+      naturalWidth: 200,
+      naturalHeight: 100,
+    },
+  ];
+
+  const bytes = pdfMod.buildPdfFromBlocks(blocks, { title: "coopad-test" });
+  assert.ok(bytes instanceof Uint8Array);
+  assert.ok(bytes.length > 500);
+  const text = Buffer.from(bytes).toString("latin1");
+  assert.ok(text.startsWith("%PDF-1.4\n"), "must start with PDF 1.4 header");
+  assert.ok(text.includes("/Type /Catalog"), "must contain Catalog");
+  assert.ok(text.includes("/Subtype /Link"), "must contain clickable URI link annotation");
+  assert.ok(text.includes("https://coopad.net"), "must embed link URI");
+  assert.ok(text.includes("/Subtype /Image"), "must embed image XObject");
+  assert.ok(text.includes("/Filter /DCTDecode"), "must use DCTDecode for JPEG");
+  assert.ok(text.trimEnd().endsWith("%%EOF"), "must end with %%EOF");
+
+  // Verify xref table byte offsets point exactly to each "<n> 0 obj"
+  const xrefMatch = /startxref\n(\d+)\n%%EOF/.exec(text);
+  assert.ok(xrefMatch, "must contain startxref");
+  const xrefPos = parseInt(xrefMatch[1], 10);
+  assert.equal(text.slice(xrefPos, xrefPos + 5), "xref\n", "startxref must point to exact xref byte offset");
+  const xrefBody = text.slice(xrefPos);
+  const offsetLines = [...xrefBody.matchAll(/^(\d{10}) 00000 n $/gm)];
+  assert.ok(offsetLines.length >= 10, "expected at least 10 PDF objects");
+  for (let i = 0; i < offsetLines.length; i++) {
+    const off = parseInt(offsetLines[i][1], 10);
+    const expectedPrefix = `${i + 1} 0 obj\n`;
+    assert.equal(
+      text.slice(off, off + expectedPrefix.length),
+      expectedPrefix,
+      `xref entry ${i + 1} must point to exact object offset`
+    );
+  }
+
+  // Multi-page pagination works cleanly for long content
+  const longBlocks = Array.from({ length: 80 }, (_, i) => ({
+    type: "paragraph",
+    runs: [{ text: `Paragraph ${i + 1}: ` + "Lorem ipsum dolor sit amet. ".repeat(4) }],
+  }));
+  const longBytes = pdfMod.buildPdfFromBlocks(longBlocks, { title: "long" });
+  const longText = Buffer.from(longBytes).toString("latin1");
+  const countMatch = /\/Type \/Pages \/Kids \[[^\]]+\] \/Count (\d+)/.exec(longText);
+  assert.ok(countMatch && parseInt(countMatch[1], 10) >= 2, "long document must paginate across multiple pages");
+
+  // Ensure saveDocumentAsPdf in app.js does not call window.print()
+  const savePdfFn = appJs.match(/async function saveDocumentAsPdf\(\)[\s\S]*?\n  \}/);
+  assert.ok(savePdfFn, "saveDocumentAsPdf must exist in app.js");
+  assert.ok(!savePdfFn[0].includes("window.print("), "saveDocumentAsPdf must save a PDF file, not open print");
 }
 
 console.log("All frontend tests passed!");

@@ -37,6 +37,7 @@
   const CoopadAscii = window.CoopadAscii || null;
   const CoopadMarkdown = window.CoopadMarkdown || null;
   const CoopadMermaid = window.CoopadMermaid || null;
+  const CoopadPdf = window.CoopadPdf || null;
 
   const DEBOUNCE_MS = 60;
   const HIGHLIGHT_HOLD_MS = 3000;
@@ -47,6 +48,7 @@
   const docSizer = document.getElementById("doc-sizer");
   const docSurface = document.getElementById("doc-surface");
   const zoomPill = document.getElementById("zoom-pill");
+  const mdZoomPill = document.getElementById("md-zoom-pill");
   const editor = document.getElementById("editor");
   const backdrop = document.getElementById("backdrop");
   const backdropInner = document.getElementById("backdrop-inner");
@@ -593,6 +595,8 @@
 
   function applyDocScale() {
     const isDefault = Math.abs(docScale - 1) < 0.005;
+    const isWrap = editor.classList.contains("wrap");
+    document.documentElement.style.setProperty("--editor-scale", isDefault ? "1" : String(docScale));
     docSurface.style.transform = isDefault ? "" : "scale(" + docScale + ")";
     if (docSurfaceW > 0 && docSurfaceH > 0) {
       if (isDefault) {
@@ -603,7 +607,7 @@
       } else {
         docSurface.style.width = docSurfaceW + "px";
         docSurface.style.height = docSurfaceH + "px";
-        docSizer.style.width = Math.ceil(docSurfaceW * docScale) + "px";
+        docSizer.style.width = (isWrap && !docOverflowW ? Math.floor(docSurfaceW * docScale) : Math.ceil(docSurfaceW * docScale)) + "px";
         docSizer.style.height = Math.ceil(docSurfaceH * docScale) + "px";
       }
     }
@@ -611,33 +615,49 @@
     if (!isDefault) zoomPill.textContent = Math.round(docScale * 100) + "%";
   }
 
+  let mdScale = 1;
+  let lastZoomTarget = "editor";
+
+  function applyMdScale() {
+    const isDefault = Math.abs(mdScale - 1) < 0.005;
+    document.documentElement.style.setProperty("--md-scale", isDefault ? "1" : String(mdScale));
+    if (mdZoomPill) {
+      mdZoomPill.classList.toggle("show", !isDefault);
+      if (!isDefault) mdZoomPill.textContent = Math.round(mdScale * 100) + "%";
+    }
+  }
+
   function syncDocSize() {
     const prevLeft = stage.scrollLeft;
     const prevTop = stage.scrollTop;
+    const isDefault = Math.abs(docScale - 1) < 0.005;
+    document.documentElement.style.setProperty("--editor-scale", isDefault ? "1" : String(docScale));
     const vw = stage.clientWidth || window.innerWidth || 1024;
     const vh = stage.clientHeight || window.innerHeight || 768;
     const drawB = drawingBounds(drawing);
 
     const hasText = editor.value.length > 0;
     const isWrap = editor.classList.contains("wrap");
-    let textW = vw;
+    const baseW = isWrap ? Math.max(64, Math.floor(vw / docScale)) : vw;
+    const baseH = Math.max(64, Math.floor(vh / docScale));
+    let textW = baseW;
     if (hasText && !isWrap) {
       editor.style.width = "1px";
-      textW = Math.max(vw, editor.scrollWidth);
+      textW = Math.max(baseW, editor.scrollWidth);
       editor.style.width = "";
     }
     if (asciiPreviewState) {
       textW = Math.max(textW, backdropInner.scrollWidth);
     }
     const neededW = Math.max(textW, drawB.maxX);
-    docOverflowW = neededW > vw;
-    docSurfaceW = Math.max(vw, neededW);
+    docOverflowW = neededW > baseW;
+    docSurfaceW = Math.max(baseW, neededW);
 
-    let textH = vh;
+    let textH = baseH;
     if (hasText) {
       editor.style.width = docSurfaceW + "px";
       editor.style.height = "1px";
-      textH = Math.max(vh, editor.scrollHeight);
+      textH = Math.max(baseH, editor.scrollHeight);
       editor.style.height = "";
       editor.style.width = "";
     }
@@ -645,8 +665,8 @@
       textH = Math.max(textH, backdropInner.scrollHeight);
     }
     const neededH = Math.max(textH, drawB.maxY);
-    docOverflowH = neededH > vh;
-    docSurfaceH = Math.max(vh, neededH);
+    docOverflowH = neededH > baseH;
+    docSurfaceH = Math.max(baseH, neededH);
 
     applyDocScale();
 
@@ -1130,8 +1150,9 @@
     const midX = (t0.clientX + t1.clientX) / 2 - sRect.left;
     const midY = (t0.clientY + t1.clientY) / 2 - sRect.top;
     docScale = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pinchState.startScale * (dist / pinchState.startDist)));
-    applyDocScale();
-    stage.scrollLeft = Math.max(0, pinchState.docX * docScale - midX);
+    if (editor.classList.contains("wrap")) syncDocSize();
+    else applyDocScale();
+    stage.scrollLeft = editor.classList.contains("wrap") ? 0 : Math.max(0, pinchState.docX * docScale - midX);
     stage.scrollTop = Math.max(0, pinchState.docY * docScale - midY);
   }, { passive: false });
 
@@ -1139,34 +1160,134 @@
     if (!pinchState || e.touches.length >= 2) return;
     if (Math.abs(docScale - 1) < 0.04) {
       docScale = 1;
-      applyDocScale();
+      syncDocSize();
     }
     pinchState = null;
   }
   stage.addEventListener("touchend", endPinch);
   stage.addEventListener("touchcancel", endPinch);
 
+  function zoomMdAt(nextScale, viewY) {
+    let clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextScale));
+    if (Math.abs(clamped - 1) < 0.025) clamped = 1;
+    const anchorLine =
+      mdPreviewScroll && mdOpen
+        ? getPreviewSourceLineAt(mdPreviewScroll.scrollTop + viewY)
+        : null;
+    mdScale = clamped;
+    applyMdScale();
+    if (mdPreviewScroll && mdOpen && anchorLine !== null) {
+      const target = getPreviewTopForSourceLine(anchorLine) - viewY;
+      const maxPrev = Math.max(0, mdPreviewScroll.scrollHeight - mdPreviewScroll.clientHeight);
+      lockScrollSync("editor");
+      mdPreviewScroll.scrollTop = Math.max(0, Math.min(maxPrev, Math.round(target)));
+    }
+  }
+
+  if (mdPreview) {
+    mdPreview.addEventListener("pointerdown", () => { lastZoomTarget = "preview"; });
+    mdPreview.addEventListener("pointerenter", () => { lastZoomTarget = "preview"; });
+  }
+  stage.addEventListener("pointerdown", () => { lastZoomTarget = "editor"; });
+  stage.addEventListener("pointerenter", () => { lastZoomTarget = "editor"; });
+  editor.addEventListener("focus", () => { lastZoomTarget = "editor"; });
+
+  if (mdPreviewScroll) {
+    let mdPinchState = null;
+    mdPreviewScroll.addEventListener("touchstart", (e) => {
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        lastZoomTarget = "preview";
+        const r = mdPreviewScroll.getBoundingClientRect();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.max(10, touchDist(t0, t1));
+        const midY = (t0.clientY + t1.clientY) / 2 - r.top;
+        mdPinchState = {
+          startDist: dist,
+          startScale: mdScale,
+          anchorLine: getPreviewSourceLineAt(mdPreviewScroll.scrollTop + midY),
+        };
+      }
+    }, { passive: false });
+
+    mdPreviewScroll.addEventListener("touchmove", (e) => {
+      if (!mdPinchState || e.touches.length !== 2) return;
+      e.preventDefault();
+      const r = mdPreviewScroll.getBoundingClientRect();
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.max(10, touchDist(t0, t1));
+      const midY = (t0.clientY + t1.clientY) / 2 - r.top;
+      mdScale = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, mdPinchState.startScale * (dist / mdPinchState.startDist)));
+      applyMdScale();
+      const target = getPreviewTopForSourceLine(mdPinchState.anchorLine) - midY;
+      const maxPrev = Math.max(0, mdPreviewScroll.scrollHeight - mdPreviewScroll.clientHeight);
+      lockScrollSync("editor");
+      mdPreviewScroll.scrollTop = Math.max(0, Math.min(maxPrev, Math.round(target)));
+    }, { passive: false });
+
+    const endMdPinch = (e) => {
+      if (!mdPinchState || e.touches.length >= 2) return;
+      if (Math.abs(mdScale - 1) < 0.04) {
+        mdScale = 1;
+        applyMdScale();
+      }
+      mdPinchState = null;
+    };
+    mdPreviewScroll.addEventListener("touchend", endMdPinch);
+    mdPreviewScroll.addEventListener("touchcancel", endMdPinch);
+  }
+
   function zoomAt(nextScale, viewX, viewY) {
     let clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextScale));
     if (Math.abs(clamped - 1) < 0.025) clamped = 1;
-    const docX = (stage.scrollLeft + viewX) / docScale;
-    const docY = (stage.scrollTop + viewY) / docScale;
+    const prevScale = docScale;
+    const isWrap = editor.classList.contains("wrap");
+    const anchorLine = isWrap ? scrollTopToSourceLine(stage.scrollTop + viewY) : null;
+    const docX = (stage.scrollLeft + viewX) / prevScale;
+    const docY = (stage.scrollTop + viewY) / prevScale;
     docScale = clamped;
-    applyDocScale();
-    stage.scrollLeft = Math.max(0, docX * docScale - viewX);
-    stage.scrollTop = Math.max(0, docY * docScale - viewY);
+    if (isWrap) syncDocSize();
+    else applyDocScale();
+    if (isWrap && anchorLine !== null) {
+      stage.scrollLeft = 0;
+      const maxStage = Math.max(0, stage.scrollHeight - stage.clientHeight);
+      const nextTop = sourceLineToScrollTop(anchorLine) - viewY;
+      lockScrollSync("preview");
+      stage.scrollTop = Math.max(0, Math.min(maxStage, Math.round(nextTop)));
+    } else {
+      stage.scrollLeft = Math.max(0, docX * docScale - viewX);
+      stage.scrollTop = Math.max(0, docY * docScale - viewY);
+    }
   }
 
   zoomPill.addEventListener("click", () => {
     zoomAt(1, stage.clientWidth / 2, stage.clientHeight / 2);
   });
 
+  if (mdZoomPill) {
+    mdZoomPill.addEventListener("click", () => {
+      zoomMdAt(1, mdPreviewScroll ? mdPreviewScroll.clientHeight / 2 : window.innerHeight / 2);
+    });
+  }
+
   window.addEventListener("wheel", (e) => {
     if ((!e.ctrlKey && !e.metaKey) || aboutDialog.open || lockDialog.open) return;
     e.preventDefault();
-    const sRect = stage.getBoundingClientRect();
     const delta = Math.max(-120, Math.min(120, e.deltaY));
     const factor = Math.exp(-delta * 0.0015);
+    const overPreview = Boolean(
+      mdOpen && mdPreview && e.target instanceof Node && mdPreview.contains(e.target)
+    );
+    if (overPreview) {
+      lastZoomTarget = "preview";
+      const r = mdPreviewScroll ? mdPreviewScroll.getBoundingClientRect() : mdPreview.getBoundingClientRect();
+      zoomMdAt(mdScale * factor, e.clientY - r.top);
+      return;
+    }
+    lastZoomTarget = "editor";
+    const sRect = stage.getBoundingClientRect();
     zoomAt(docScale * factor, e.clientX - sRect.left, e.clientY - sRect.top);
   }, { passive: false });
 
@@ -2295,6 +2416,9 @@
   let lastRenderedMdText = null;
   let mdScrollLock = null;
   let mdScrollLockTimer = null;
+  let mdSyncRaf = 0;
+  let cachedMdMetrics = null;
+  let cachedPreviewBlocks = null;
   let mdSavedCursor = null;
   let mdPreviewUserScrolled = false;
   let mdInitialPreviewScrollTop = 0;
@@ -2317,25 +2441,54 @@
   }
 
   async function saveDocumentAsPdf() {
-    if (isViewBlocked()) return;
-    ensureMarkdownRenderedForPrint();
-    if (CoopadMermaid && mdPreviewBody) {
+    if (isViewBlocked() || !CoopadMarkdown || !CoopadPdf) return;
+    const baseName = padId ? "coopad-" + padId.slice(0, 8) : "coopad";
+    const filename = baseName + ".pdf";
+    let fileHandle = null;
+    if (typeof window.showSaveFilePicker === "function") {
       try {
-        await CoopadMermaid.hydrateMermaidBlocks(mdPreviewBody, "light");
-      } catch (_) {}
-    }
-    const prevTitle = document.title;
-    document.title = padId ? "coopad-" + padId.slice(0, 8) : "coopad";
-    const restoreTitle = () => {
-      document.title = prevTitle;
-      window.removeEventListener("afterprint", restoreTitle);
-      if (CoopadMermaid && mdPreviewBody && mdOpen && activeTheme() === "dark") {
-        CoopadMermaid.hydrateMermaidBlocks(mdPreviewBody, "dark");
+        fileHandle = await window.showSaveFilePicker({
+          suggestedName: filename,
+          types: [{ description: "PDF document", accept: { "application/pdf": [".pdf"] } }],
+        });
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
       }
-    };
-    window.addEventListener("afterprint", restoreTitle);
-    window.print();
-    setTimeout(restoreTitle, 1500);
+    }
+
+    const temp = document.createElement("div");
+    temp.className = "md-body";
+    temp.style.cssText =
+      "position:fixed;left:-99999px;top:0;width:720px;visibility:hidden;pointer-events:none;";
+    temp.innerHTML = CoopadMarkdown.renderMarkdown(editor.value);
+    document.body.appendChild(temp);
+    let pdfBytes;
+    try {
+      if (CoopadMermaid) {
+        try {
+          await CoopadMermaid.hydrateMermaidBlocks(temp, "light");
+        } catch (_) {}
+      }
+      pdfBytes = await CoopadPdf.generatePdfFromElement(temp, { title: baseName });
+    } finally {
+      temp.remove();
+    }
+
+    if (fileHandle) {
+      const writable = await fileHandle.createWritable();
+      await writable.write(pdfBytes);
+      await writable.close();
+      return;
+    }
+    const blob = new Blob([pdfBytes], { type: "application/pdf" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   window.addEventListener("beforeprint", ensureMarkdownRenderedForPrint);
@@ -2435,6 +2588,16 @@
   }
 
   function getMdScrollMetrics() {
+    const isWrap = editor.classList.contains("wrap");
+    const editorW =
+      editor.clientWidth || docSurfaceW || Math.max(64, Math.floor((stage.clientWidth || 320) / docScale));
+    const editorSH = editor.scrollHeight;
+    const stageH = stage.clientHeight || 0;
+    const cacheKey =
+      (isWrap ? "1" : "0") + "|" + docScale + "|" + editorW + "|" + editorSH + "|" + stageH + "|" + editor.value.length;
+    if (cachedMdMetrics && cachedMdMetrics.key === cacheKey && cachedMdMetrics.val === editor.value) {
+      return cachedMdMetrics.data;
+    }
     const cs = getComputedStyle(editor);
     const m = getEditorMetrics();
     const padTopUnscaled = m.padT || parseFloat(cs.paddingTop) || 28;
@@ -2446,12 +2609,11 @@
     const lineH = lineHUnscaled * docScale;
     const lines = editor.value.split("\n");
     const totalLines = Math.max(1, lines.length);
-    const isWrap = editor.classList.contains("wrap");
     let charsPerLine = 0;
     let lineRows = null;
     let rowScale = 1;
     if (isWrap) {
-      const availW = Math.max(m.charW, (editor.clientWidth || stage.clientWidth || 320) - padLeft - padRight);
+      const availW = Math.max(m.charW, editorW - padLeft - padRight);
       charsPerLine = Math.max(1, Math.floor(availW / m.charW));
       lineRows = new Array(lines.length);
       let estTotal = 0;
@@ -2460,14 +2622,17 @@
         lineRows[i] = r;
         estTotal += r;
       }
-      if (estTotal > 0 && editor.scrollHeight > (stage.clientHeight || 0)) {
-        const actualTotal = (editor.scrollHeight - padTopUnscaled - padBottomUnscaled) / lineHUnscaled;
+      const baseH = Math.max(64, Math.floor(stageH / docScale));
+      if (estTotal > 0 && editorSH > baseH + 2) {
+        const actualTotal = (editorSH - padTopUnscaled - padBottomUnscaled) / lineHUnscaled;
         if (actualTotal > 0) {
           rowScale = actualTotal / estTotal;
         }
       }
     }
-    return { padTop, lineH, lines, totalLines, isWrap, lineRows, rowScale };
+    const data = { padTop, lineH, lines, totalLines, isWrap, lineRows, rowScale };
+    cachedMdMetrics = { key: cacheKey, val: editor.value, data };
+    return data;
   }
 
   function scrollTopToSourceLine(scrollTop, metrics) {
@@ -2519,9 +2684,9 @@
     return Math.min(idx, text.length);
   }
 
-  function getPreviewTopSourceLine() {
+  function getPreviewSourceLineAt(scrollY) {
     if (!mdPreviewScroll) return 0;
-    const prevTop = mdPreviewScroll.scrollTop;
+    const prevTop = Math.max(0, scrollY);
     if (prevTop <= 1) return 0;
     const maxPrev = mdPreviewScroll.scrollHeight - mdPreviewScroll.clientHeight;
     const { totalLines } = getMdScrollMetrics();
@@ -2547,16 +2712,59 @@
     return 0;
   }
 
+  function getPreviewTopSourceLine() {
+    return mdPreviewScroll ? getPreviewSourceLineAt(mdPreviewScroll.scrollTop) : 0;
+  }
+
+  function getPreviewTopForSourceLine(curLine) {
+    if (!mdPreviewScroll) return 0;
+    const blocks = getPreviewBlocks();
+    const { totalLines } = getMdScrollMetrics();
+    if (blocks.length >= 2) {
+      let prev = { line: 0, top: 0 };
+      let next = { line: totalLines, top: mdPreviewScroll.scrollHeight };
+      for (let i = 0; i < blocks.length; i++) {
+        if (blocks[i].line <= curLine) {
+          prev = blocks[i];
+        } else {
+          next = blocks[i];
+          break;
+        }
+      }
+      const span = Math.max(1, next.line - prev.line);
+      const ratio = Math.max(0, Math.min(1, (curLine - prev.line) / span));
+      return prev.top + ratio * (next.top - prev.top);
+    }
+    const maxPrev = Math.max(0, mdPreviewScroll.scrollHeight - mdPreviewScroll.clientHeight);
+    return totalLines > 1 ? (curLine / (totalLines - 1)) * maxPrev : 0;
+  }
+
   function getPreviewBlocks() {
-    if (!mdPreviewBody) return [];
+    if (!mdPreviewBody || !mdPreviewScroll) return [];
+    const cacheKey =
+      mdScale +
+      "|" +
+      mdPreviewScroll.clientWidth +
+      "|" +
+      mdPreviewScroll.scrollHeight +
+      "|" +
+      mdPreviewBody.childElementCount;
+    if (cachedPreviewBlocks && cachedPreviewBlocks.key === cacheKey) {
+      return cachedPreviewBlocks.blocks;
+    }
     const nodes = mdPreviewBody.querySelectorAll(":scope > [data-line]");
+    const scrollRect = mdPreviewScroll.getBoundingClientRect();
+    const scrollTop = mdPreviewScroll.scrollTop;
+    const padTop = parseFloat(getComputedStyle(mdPreviewScroll).paddingTop) || 0;
     const out = [];
     for (let i = 0; i < nodes.length; i++) {
       const line = parseInt(nodes[i].getAttribute("data-line") || "", 10);
       if (Number.isFinite(line)) {
-        out.push({ line, top: nodes[i].offsetTop });
+        const top = Math.max(0, nodes[i].getBoundingClientRect().top - scrollRect.top + scrollTop - padTop);
+        out.push({ line, top });
       }
     }
+    cachedPreviewBlocks = { key: cacheKey, blocks: out };
     return out;
   }
 
@@ -2569,7 +2777,8 @@
     }, 80);
   }
 
-  function syncPreviewScrollFromEditor() {
+  function syncPreviewScrollFromEditorNow() {
+    mdSyncRaf = 0;
     if (!mdOpen || !mdPreviewScroll || mdScrollLock === "preview") return;
     const maxStage = stage.scrollHeight - stage.clientHeight;
     const maxPrev = mdPreviewScroll.scrollHeight - mdPreviewScroll.clientHeight;
@@ -2586,11 +2795,12 @@
     }
     const metrics = getMdScrollMetrics();
     const curLine = scrollTopToSourceLine(stage.scrollTop, metrics);
+    const maxLine = maxStage > 0 ? Math.max(1, scrollTopToSourceLine(maxStage, metrics)) : metrics.totalLines;
     const blocks = getPreviewBlocks();
     let targetTop;
     if (blocks.length >= 2) {
       let prev = { line: 0, top: 0 };
-      let next = { line: metrics.totalLines, top: mdPreviewScroll.scrollHeight };
+      let next = { line: maxLine, top: maxPrev };
       for (let i = 0; i < blocks.length; i++) {
         if (blocks[i].line <= curLine) {
           prev = blocks[i];
@@ -2599,42 +2809,35 @@
           break;
         }
       }
+      if (next.line > maxLine) {
+        next = { line: maxLine, top: maxPrev };
+      }
+      const prevTop = Math.min(maxPrev, prev.top);
+      const nextTop = Math.min(maxPrev, next.top);
       const span = Math.max(1, next.line - prev.line);
       const ratio = Math.max(0, Math.min(1, (curLine - prev.line) / span));
-      targetTop = prev.top + ratio * (next.top - prev.top);
+      targetTop = prevTop + ratio * Math.max(0, nextTop - prevTop);
     } else if (maxStage > 0) {
       targetTop = (stage.scrollTop / maxStage) * maxPrev;
     } else {
       targetTop = 0;
     }
     lockScrollSync("editor");
-    mdPreviewScroll.scrollTop = Math.max(0, Math.min(maxPrev, Math.round(targetTop)));
+    mdPreviewScroll.scrollTop = Math.max(0, Math.min(maxPrev, targetTop));
   }
 
-  function syncEditorScrollFromPreview() {
+  function syncPreviewScrollFromEditor() {
+    if (!mdOpen || !mdPreviewScroll || mdScrollLock === "preview") return;
+    if (!mdSyncRaf) {
+      mdSyncRaf = requestAnimationFrame(syncPreviewScrollFromEditorNow);
+    }
+  }
+
+  function onPreviewScroll() {
     if (!mdOpen || !mdPreviewScroll || mdScrollLock === "editor") return;
-    const prevTop = mdPreviewScroll.scrollTop;
-    if (Math.abs(prevTop - mdInitialPreviewScrollTop) > 4) {
+    if (Math.abs(mdPreviewScroll.scrollTop - mdInitialPreviewScrollTop) > 4) {
       mdPreviewUserScrolled = true;
     }
-    const maxStage = stage.scrollHeight - stage.clientHeight;
-    const maxPrev = mdPreviewScroll.scrollHeight - mdPreviewScroll.clientHeight;
-    if (maxStage <= 0) return;
-    if (prevTop <= 1) {
-      lockScrollSync("preview");
-      stage.scrollTop = 0;
-      return;
-    }
-    if (maxPrev > 0 && prevTop >= maxPrev - 2) {
-      lockScrollSync("preview");
-      stage.scrollTop = maxStage;
-      return;
-    }
-    const metrics = getMdScrollMetrics();
-    const targetLine = getPreviewTopSourceLine();
-    const targetTop = sourceLineToScrollTop(targetLine, metrics);
-    lockScrollSync("preview");
-    stage.scrollTop = Math.max(0, Math.min(maxStage, Math.round(targetTop)));
   }
 
   function setMarkdownOpen(open, persist = true) {
@@ -2804,7 +3007,7 @@
 
   if (stage && mdPreviewScroll) {
     stage.addEventListener("scroll", syncPreviewScrollFromEditor, { passive: true });
-    mdPreviewScroll.addEventListener("scroll", syncEditorScrollFromPreview, { passive: true });
+    mdPreviewScroll.addEventListener("scroll", onPreviewScroll, { passive: true });
   }
 
   if (mdResizeHandle && mdPreview) {
@@ -3484,17 +3687,29 @@
       }
       if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") {
         e.preventDefault();
-        zoomAt(Math.round((docScale + 0.1) * 10) / 10, stage.clientWidth / 2, stage.clientHeight / 2);
+        if (mdOpen && (lastZoomTarget === "preview" || !isMdSplitMode())) {
+          zoomMdAt(Math.round((mdScale + 0.1) * 10) / 10, mdPreviewScroll ? mdPreviewScroll.clientHeight / 2 : window.innerHeight / 2);
+        } else {
+          zoomAt(Math.round((docScale + 0.1) * 10) / 10, stage.clientWidth / 2, stage.clientHeight / 2);
+        }
         return;
       }
       if (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") {
         e.preventDefault();
-        zoomAt(Math.round((docScale - 0.1) * 10) / 10, stage.clientWidth / 2, stage.clientHeight / 2);
+        if (mdOpen && (lastZoomTarget === "preview" || !isMdSplitMode())) {
+          zoomMdAt(Math.round((mdScale - 0.1) * 10) / 10, mdPreviewScroll ? mdPreviewScroll.clientHeight / 2 : window.innerHeight / 2);
+        } else {
+          zoomAt(Math.round((docScale - 0.1) * 10) / 10, stage.clientWidth / 2, stage.clientHeight / 2);
+        }
         return;
       }
       if (e.key === "0" || e.code === "Digit0" || e.code === "Numpad0") {
         e.preventDefault();
-        zoomAt(1, stage.clientWidth / 2, stage.clientHeight / 2);
+        if (mdOpen && (lastZoomTarget === "preview" || !isMdSplitMode())) {
+          zoomMdAt(1, mdPreviewScroll ? mdPreviewScroll.clientHeight / 2 : window.innerHeight / 2);
+        } else {
+          zoomAt(1, stage.clientWidth / 2, stage.clientHeight / 2);
+        }
         return;
       }
     }

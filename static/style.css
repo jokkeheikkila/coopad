@@ -74,8 +74,6 @@ html, body {
   left: 0;
   width: 100%;
   height: 100%;
-  min-width: 100%;
-  min-height: 100%;
   transform-origin: 0 0;
 }
 #editor {
@@ -85,7 +83,7 @@ html, body {
   width: 100%;
   height: 100%;
   margin: 0;
-  padding: 28px 32px 96px;
+  padding: 28px 32px calc(96px / var(--editor-scale, 1));
   border: 0;
   outline: 0;
   resize: none;
@@ -127,7 +125,7 @@ html, body {
 #backdrop.show { display: block; }
 #backdrop-inner {
   margin: 0;
-  padding: 28px 32px 96px;
+  padding: 28px 32px calc(96px / var(--editor-scale, 1));
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   font-size: 15px;
   line-height: 1.65;
@@ -890,7 +888,8 @@ dialog a:hover { text-decoration: underline; }
   opacity: 0.45;
   cursor: not-allowed;
 }
-#zoom-pill {
+#zoom-pill,
+#md-zoom-pill {
   appearance: none;
   position: fixed;
   top: 12px;
@@ -911,9 +910,15 @@ dialog a:hover { text-decoration: underline; }
   cursor: pointer;
   user-select: none;
 }
-#zoom-pill.show { display: inline-flex; }
+#md-zoom-pill {
+  position: absolute;
+  z-index: 4;
+}
+#zoom-pill.show,
+#md-zoom-pill.show { display: inline-flex; }
 @media (hover: hover) and (pointer: fine) {
-  #zoom-pill:hover { background: var(--hover); }
+  #zoom-pill:hover,
+  #md-zoom-pill:hover { background: var(--hover); }
 }
 @media (hover: none) and (pointer: coarse) {
   .dlg-shortcuts { display: none; }
@@ -1621,7 +1626,8 @@ body.md-resizing {
 }
 @media (max-width: 767px), (hover: none) and (pointer: coarse) {
   body.md-open #m-wrap-btn,
-  body.md-open #m-diagram-btn {
+  body.md-open #m-diagram-btn,
+  body.md-open #zoom-pill {
     display: none;
   }
   .md-resize-handle {
@@ -1653,10 +1659,9 @@ body.md-resizing {
 }
 
 .md-body {
-  max-width: 74ch;
-  margin: 0 auto;
+  width: 100%;
   color: var(--fg);
-  font-size: 15px;
+  font-size: calc(15px * var(--md-scale, 1));
   line-height: 1.65;
   overflow-wrap: break-word;
 }
@@ -1736,7 +1741,7 @@ body.md-resizing {
   padding: 0;
   border: 0;
   background: transparent;
-  font-size: 13.5px;
+  font-size: 0.9em;
   white-space: pre;
 }
 .md-body .md-code-lang {
@@ -1744,7 +1749,7 @@ body.md-resizing {
   top: 6px;
   right: 10px;
   font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-  font-size: 11px;
+  font-size: 0.73em;
   color: var(--muted);
   opacity: 0.75;
   user-select: none;
@@ -1776,6 +1781,8 @@ body.md-resizing {
   margin-left: -1.3em;
 }
 .md-body .md-task-box {
+  width: 0.95em;
+  height: 0.95em;
   margin: 0 0.45em 0 0;
   vertical-align: middle;
   accent-color: var(--accent);
@@ -1827,6 +1834,9 @@ body.md-resizing {
   display: inline-block;
   max-width: 100%;
   height: auto;
+}
+.md-mermaid svg {
+  zoom: var(--md-scale, 1);
 }
 .md-mermaid > pre {
   margin: 0;
@@ -2126,6 +2136,7 @@ body.diag-preview-resizing * {
   #pile-drawer,
   #pile-mobile-open-btn,
   #zoom-pill,
+  #md-zoom-pill,
   #banner,
   #toast,
   .md-resize-handle,
@@ -2150,8 +2161,11 @@ body.diag-preview-resizing * {
     max-width: none !important;
     margin: 0 !important;
     color: #1f1e1b !important;
-    font-size: 11pt;
+    font-size: 11pt !important;
     line-height: 1.55;
+  }
+  .md-mermaid svg {
+    zoom: 1 !important;
   }
   .md-body h1,
   .md-body h2,

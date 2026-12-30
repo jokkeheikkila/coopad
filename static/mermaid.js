@@ -378,6 +378,7 @@
       htmlLabels: false,
       theme: "base",
       fontFamily: "ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
+      htmlLabels: false,
       flowchart: {
         htmlLabels: false,
         useMaxWidth: true,
