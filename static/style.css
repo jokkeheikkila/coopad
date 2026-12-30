@@ -1643,6 +1643,10 @@ body.md-resizing {
   }
 }
 @media (max-width: 767px) {
+  #editor,
+  #backdrop-inner {
+    padding: 16px 16px 96px;
+  }
   #md-preview-scroll {
     padding: 20px 20px 96px;
   }
