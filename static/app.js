@@ -2459,7 +2459,7 @@
     const temp = document.createElement("div");
     temp.className = "md-body";
     temp.style.cssText =
-      "position:fixed;left:-99999px;top:0;width:720px;visibility:hidden;pointer-events:none;";
+      "position:fixed;left:-99999px;top:0;width:720px;opacity:0;pointer-events:none;";
     temp.innerHTML = CoopadMarkdown.renderMarkdown(editor.value);
     document.body.appendChild(temp);
     let pdfBytes;

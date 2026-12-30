@@ -375,12 +375,11 @@
       startOnLoad: false,
       securityLevel: "strict",
       suppressErrorRendering: true,
-      htmlLabels: false,
+      htmlLabels: true,
       theme: "base",
       fontFamily: "ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
-      htmlLabels: false,
       flowchart: {
-        htmlLabels: false,
+        htmlLabels: true,
         useMaxWidth: true,
       },
       sequence: {

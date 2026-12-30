@@ -1013,17 +1013,118 @@
     return { w: 600, h: 300 };
   }
 
-  function rasterizeSvgToJpeg(svgEl) {
+  function collectForeignObjectLines(root) {
+    const lines = [[]];
+    function pushRun(text, style) {
+      if (!text) return;
+      const cleaned = text.replace(/\r?\n/g, " ");
+      if (!cleaned) return;
+      lines[lines.length - 1].push({ text: cleaned, bold: Boolean(style.bold), italic: Boolean(style.italic) });
+    }
+    function walk(node, style) {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        pushRun(node.nodeValue || "", style);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = node.tagName.toLowerCase();
+      if (tag === "br") {
+        lines.push([]);
+        return;
+      }
+      const next = {
+        bold: style.bold || tag === "b" || tag === "strong",
+        italic: style.italic || tag === "i" || tag === "em",
+      };
+      const isBlock = tag === "p" || tag === "div" || tag === "li";
+      if (isBlock && lines[lines.length - 1].length > 0) {
+        lines.push([]);
+      }
+      for (const child of node.childNodes) {
+        walk(child, next);
+      }
+      if (isBlock && lines[lines.length - 1].length > 0) {
+        lines.push([]);
+      }
+    }
+    walk(root, { bold: false, italic: false });
+    // Trim empty trailing/leading lines and collapse edge whitespace per line
+    return lines
+      .map((runs) => {
+        const merged = [];
+        for (const r of runs) {
+          const prev = merged[merged.length - 1];
+          if (prev && prev.bold === r.bold && prev.italic === r.italic) {
+            prev.text += r.text;
+          } else {
+            merged.push({ ...r });
+          }
+        }
+        if (merged.length) {
+          merged[0].text = merged[0].text.replace(/^\s+/, "");
+          merged[merged.length - 1].text = merged[merged.length - 1].text.replace(/\s+$/, "");
+        }
+        return merged.filter((r) => r.text.length > 0);
+      })
+      .filter((runs) => runs.length > 0);
+  }
+
+  function replaceForeignObjectsWithSvgText(svgRoot) {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const fos = Array.from(svgRoot.querySelectorAll("foreignObject"));
+    for (const fo of fos) {
+      const x = parseFloat(fo.getAttribute("x") || "0") || 0;
+      const y = parseFloat(fo.getAttribute("y") || "0") || 0;
+      const w = parseFloat(fo.getAttribute("width") || "0") || 0;
+      const h = parseFloat(fo.getAttribute("height") || "0") || 0;
+      const lines = collectForeignObjectLines(fo);
+      if (!lines.length) {
+        fo.remove();
+        continue;
+      }
+      const fontSize = 13;
+      const lineH = 16;
+      const cx = x + w / 2;
+      const totalH = lines.length * lineH;
+      const firstY = y + h / 2 - totalH / 2 + lineH / 2;
+
+      const textEl = document.createElementNS(svgNS, "text");
+      textEl.setAttribute("x", String(cx));
+      textEl.setAttribute("y", String(firstY));
+      textEl.setAttribute("text-anchor", "middle");
+      textEl.setAttribute("dominant-baseline", "central");
+      textEl.setAttribute("fill", "#4d4a44");
+      textEl.setAttribute("font-family", "sans-serif");
+      textEl.setAttribute("font-size", String(fontSize));
+
+      for (let i = 0; i < lines.length; i++) {
+        const lineRuns = lines[i];
+        const lineEl = document.createElementNS(svgNS, "tspan");
+        lineEl.setAttribute("x", String(cx));
+        if (i > 0) lineEl.setAttribute("dy", String(lineH));
+        for (const run of lineRuns) {
+          if (lineRuns.length === 1) {
+            if (run.bold) lineEl.setAttribute("font-weight", "700");
+            if (run.italic) lineEl.setAttribute("font-style", "italic");
+            lineEl.textContent = run.text;
+          } else {
+            const span = document.createElementNS(svgNS, "tspan");
+            if (run.bold) span.setAttribute("font-weight", "700");
+            if (run.italic) span.setAttribute("font-style", "italic");
+            span.textContent = run.text;
+            lineEl.appendChild(span);
+          }
+        }
+        textEl.appendChild(lineEl);
+      }
+      fo.replaceWith(textEl);
+    }
+  }
+
+  function renderSvgCloneToJpeg(clone, natW, natH) {
     return new Promise((resolve) => {
       try {
-        const { w: natW, h: natH } = parseSvgDimensions(svgEl);
-        const clone = svgEl.cloneNode(true);
-        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-        clone.setAttribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
-        clone.setAttribute("width", String(natW));
-        clone.setAttribute("height", String(natH));
-        clone.style.maxWidth = "none";
-
         const svgStr = new XMLSerializer().serializeToString(clone);
         const dataUrl = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svgStr);
         const img = new Image();
@@ -1067,6 +1168,25 @@
         resolve(null);
       }
     });
+  }
+
+  async function rasterizeSvgToJpeg(svgEl) {
+    try {
+      const { w: natW, h: natH } = parseSvgDimensions(svgEl);
+      const clone = svgEl.cloneNode(true);
+      clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      clone.setAttribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
+      clone.setAttribute("width", String(natW));
+      clone.setAttribute("height", String(natH));
+      clone.style.maxWidth = "none";
+
+      if (clone.querySelector("foreignObject")) {
+        replaceForeignObjectsWithSvgText(clone);
+      }
+      return await renderSvgCloneToJpeg(clone, natW, natH);
+    } catch (_) {
+      return null;
+    }
   }
 
   async function extractBlocksFromElement(container) {

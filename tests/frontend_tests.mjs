@@ -2016,7 +2016,7 @@ async function makeKey() {
   assert.equal(lightRes.ok, true);
   assert.ok(lightRes.svg.includes('data-theme="light"'));
   assert.equal(mmWin.mermaid.inits[0].securityLevel, "strict");
-  assert.equal(mmWin.mermaid.inits[0].htmlLabels, false);
+  assert.equal(mmWin.mermaid.inits[0].htmlLabels, true);
   assert.equal(mmWin.mermaid.inits[0].suppressErrorRendering, true);
 
   // Once cached, Markdown renders the cached SVG synchronously without pending class
