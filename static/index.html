@@ -166,7 +166,7 @@
 <dialog id="diagram-dialog" aria-labelledby="diag-dlg-title">
   <div class="dlg-inner diag-dlg-inner">
     <div class="dlg-head">
-      <h2 id="diag-dlg-title">Diagram builder</h2>
+      <h2 id="diag-dlg-title">Markdown Mermaid Diagram builder</h2>
       <button type="button" class="dlg-close" id="diag-close" aria-label="Close">&times;</button>
     </div>
     <div class="diag-top-controls">
@@ -180,6 +180,7 @@
       </div>
     </div>
     <div class="diag-preview-box" id="diag-live-preview" aria-label="Live diagram preview"></div>
+    <div class="diag-preview-resize-handle" id="diag-preview-resize-handle" role="separator" aria-orientation="horizontal" aria-label="Resize diagram preview" title="Drag to resize preview (double-click to reset)"></div>
     <div id="diag-flow-editor" class="diag-editor-body">
       <div class="diag-section">
         <div class="diag-sec-head">
@@ -206,7 +207,6 @@
       </div>
     </div>
     <div class="lock-actions">
-      <button type="button" class="dlg-btn" id="diag-cancel-btn">Cancel</button>
       <button type="button" class="dlg-btn primary" id="diag-insert-btn">Insert diagram</button>
     </div>
   </div>

@@ -102,7 +102,6 @@
   const diagramBtn = document.getElementById("diagram-btn");
   const diagramDialog = document.getElementById("diagram-dialog");
   const diagCloseBtn = document.getElementById("diag-close");
-  const diagCancelBtn = document.getElementById("diag-cancel-btn");
   const diagInsertBtn = document.getElementById("diag-insert-btn");
   const diagTabFlow = document.getElementById("diag-tab-flow");
   const diagTabSeq = document.getElementById("diag-tab-seq");
@@ -110,6 +109,7 @@
   const diagDirLr = document.getElementById("diag-dir-lr");
   const diagDirTd = document.getElementById("diag-dir-td");
   const diagLivePreview = document.getElementById("diag-live-preview");
+  const diagPreviewResizeHandle = document.getElementById("diag-preview-resize-handle");
   const diagFlowEditor = document.getElementById("diag-flow-editor");
   const diagSeqEditor = document.getElementById("diag-seq-editor");
   const diagNodesList = document.getElementById("diag-nodes-list");
@@ -2848,6 +2848,9 @@
     if (mdOpen && isMdSplitMode()) {
       applyMarkdownWidth(mdPreferredW, false);
     }
+    if (diagramDialog && diagramDialog.open) {
+      clampSavedDiagramPreviewHeight();
+    }
   });
 
   // Visual Mermaid Diagram Builder (Form-based, outputs standard ```mermaid blocks)
@@ -3279,6 +3282,7 @@
     }
 
     renderDiagramBuilderUi();
+    clampSavedDiagramPreviewHeight();
     if (!diagramDialog.open) diagramDialog.showModal();
   }
 
@@ -3317,8 +3321,78 @@
       openDiagramBuilder();
     });
   }
+  const DIAG_PREVIEW_H_KEY = "coopad-diag-preview-h";
+  function getDiagPreviewBounds() {
+    const minH = window.innerWidth <= 600 ? 68 : 84;
+    const maxH = Math.max(minH, window.innerHeight - 280);
+    return { minH, maxH };
+  }
+  function applyDiagPreviewHeight(px, persist) {
+    if (!diagLivePreview) return;
+    if (px == null) {
+      diagLivePreview.style.height = "";
+      diagLivePreview.classList.remove("resized");
+      if (persist) {
+        try { localStorage.removeItem(DIAG_PREVIEW_H_KEY); } catch (_) {}
+      }
+      return;
+    }
+    const { minH, maxH } = getDiagPreviewBounds();
+    const clamped = Math.round(Math.max(minH, Math.min(maxH, px)));
+    diagLivePreview.style.height = clamped + "px";
+    diagLivePreview.classList.add("resized");
+    if (persist) {
+      try { localStorage.setItem(DIAG_PREVIEW_H_KEY, String(clamped)); } catch (_) {}
+    }
+  }
+  function clampSavedDiagramPreviewHeight() {
+    if (!diagLivePreview) return;
+    let saved = null;
+    try {
+      const raw = parseFloat(localStorage.getItem(DIAG_PREVIEW_H_KEY) || "");
+      if (Number.isFinite(raw)) saved = raw;
+    } catch (_) {}
+    if (saved != null) {
+      applyDiagPreviewHeight(saved, false);
+    } else if (diagLivePreview.classList.contains("resized")) {
+      const cur = parseFloat(diagLivePreview.style.height);
+      if (Number.isFinite(cur)) applyDiagPreviewHeight(cur, false);
+    }
+  }
+  if (diagPreviewResizeHandle && diagLivePreview) {
+    let resizingDiagPreview = false;
+    let diagResizeStartY = 0;
+    let diagResizeStartH = 0;
+    diagPreviewResizeHandle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      resizingDiagPreview = true;
+      diagResizeStartY = e.clientY;
+      diagResizeStartH = diagLivePreview.getBoundingClientRect().height || 140;
+      document.body.classList.add("diag-preview-resizing");
+      diagPreviewResizeHandle.classList.add("active");
+      if (diagPreviewResizeHandle.setPointerCapture) {
+        try { diagPreviewResizeHandle.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+    });
+    diagPreviewResizeHandle.addEventListener("pointermove", (e) => {
+      if (!resizingDiagPreview) return;
+      applyDiagPreviewHeight(diagResizeStartH + (e.clientY - diagResizeStartY), false);
+    });
+    function stopDiagPreviewResize() {
+      if (!resizingDiagPreview) return;
+      resizingDiagPreview = false;
+      document.body.classList.remove("diag-preview-resizing");
+      diagPreviewResizeHandle.classList.remove("active");
+      const cur = parseFloat(diagLivePreview.style.height);
+      if (Number.isFinite(cur)) applyDiagPreviewHeight(cur, true);
+    }
+    diagPreviewResizeHandle.addEventListener("pointerup", stopDiagPreviewResize);
+    diagPreviewResizeHandle.addEventListener("pointercancel", stopDiagPreviewResize);
+    diagPreviewResizeHandle.addEventListener("dblclick", () => applyDiagPreviewHeight(null, true));
+  }
   if (diagCloseBtn) diagCloseBtn.addEventListener("click", () => diagramDialog.close());
-  if (diagCancelBtn) diagCancelBtn.addEventListener("click", () => diagramDialog.close());
   if (diagInsertBtn) diagInsertBtn.addEventListener("click", commitDiagramBuilder);
   if (diagramDialog) {
     diagramDialog.addEventListener("click", (e) => {

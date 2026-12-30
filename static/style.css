@@ -1862,6 +1862,9 @@ body.md-resizing {
   border: 1px solid var(--pill-border);
   gap: 2px;
 }
+.diag-seg[hidden] {
+  display: none;
+}
 .diag-seg-btn {
   appearance: none;
   border: 0;
@@ -1884,6 +1887,7 @@ body.md-resizing {
 .diag-preview-box {
   min-height: 84px;
   max-height: 200px;
+  flex: 0 0 auto;
   overflow: auto;
   padding: 12px;
   border-radius: 12px;
@@ -1891,10 +1895,43 @@ body.md-resizing {
   border: 1px solid var(--pill-border);
   text-align: center;
 }
+.diag-preview-box.resized {
+  max-height: none;
+}
+.diag-preview-resize-handle {
+  position: relative;
+  height: 12px;
+  margin: -10px 0;
+  flex: 0 0 auto;
+  cursor: row-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.diag-preview-resize-handle::after {
+  content: "";
+  width: 36px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--pill-border);
+  transition: background-color 0.14s ease, width 0.14s ease;
+}
+.diag-preview-resize-handle:hover::after,
+.diag-preview-resize-handle.active::after {
+  width: 52px;
+  background: var(--accent);
+}
+body.diag-preview-resizing,
+body.diag-preview-resizing * {
+  cursor: row-resize !important;
+  user-select: none !important;
+}
 .diag-editor-body {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-height: 0;
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -2017,6 +2054,12 @@ body.md-resizing {
     min-height: 68px;
     max-height: 145px;
     padding: 8px;
+  }
+  .diag-preview-box.resized {
+    max-height: none;
+  }
+  .diag-preview-resize-handle {
+    margin: -8px 0;
   }
   .diag-mini-btn {
     padding: 6px 13px;
