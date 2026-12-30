@@ -36,6 +36,9 @@
 
   const DEBOUNCE_MS = 120;
   const DESKTOP_BP = 768;
+  function isCompactDrawer() {
+    return window.innerWidth < DESKTOP_BP;
+  }
   const MAX_PAD_TITLE_LEN = 50;
   const DEFAULT_DRAWER_W = 290;
   const MIN_DRAWER_W = 260;
@@ -351,6 +354,9 @@
           '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>' +
         '</button>' +
       '</div>' +
+      '<button type="button" class="bar-btn" id="pile-collapse-btn" title="Hide pile" aria-label="Hide pile">' +
+        '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/><polyline points="9 9 12 12 9 15"/></svg>' +
+      '</button>' +
     '</div>' +
     '<div id="pile-status" class="pile-status" aria-live="polite" hidden></div>' +
     '<form id="pile-add-form" class="pile-add-form" hidden>' +
@@ -485,6 +491,7 @@
   const pileRoBadgeEl = document.getElementById("pile-ro-badge");
   const newPadBtn = document.getElementById("pile-new-pad-btn");
   const addUrlBtn = document.getElementById("pile-add-url-btn");
+  const collapseDrawerBtn = document.getElementById("pile-collapse-btn");
   const pileLockBtn = document.getElementById("pile-lock-btn");
   const pileCopyWrap = document.getElementById("pile-copy-wrap");
   const copyPileBtn = document.getElementById("pile-copy-btn");
@@ -954,17 +961,27 @@
 
   function setMobileDrawerOpen(open) {
     document.body.classList.toggle("pile-mobile-drawer", open);
+    document.body.classList.toggle("pile-drawer-collapsed", !open);
     if (editorApi.syncLayout) editorApi.syncLayout();
   }
 
   setMobileDrawerOpen(true);
 
-  mobileOpenBtn.addEventListener("click", () => setMobileDrawerOpen(true));
+  mobileOpenBtn.addEventListener("click", () => {
+    mobileOpenBtn.blur();
+    setMobileDrawerOpen(true);
+  });
+  if (collapseDrawerBtn) {
+    collapseDrawerBtn.addEventListener("click", () => {
+      collapseDrawerBtn.blur();
+      setMobileDrawerOpen(false);
+    });
+  }
 
   editorApi.onUnlockCancel = () => {
     selectSeq++;
     activePadId = "";
-    if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(true);
+    setMobileDrawerOpen(true);
     renderPileList();
   };
 
@@ -1118,7 +1135,7 @@
         mainBtn.title = item.id;
       }
       mainBtn.addEventListener("click", () => {
-        if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(false);
+        if (isCompactDrawer()) setMobileDrawerOpen(false);
         selectPad(item.id);
       });
       mainBtn.addEventListener("dblclick", (e) => {
@@ -1213,7 +1230,7 @@
     if (wasActive) {
       selectSeq++;
       activePadId = "";
-      if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(true);
+      setMobileDrawerOpen(true);
       renderPileList();
       await editorApi.closePad(
         "No pad selected. Create a new pad or paste a coopad URL in the pile drawer."
@@ -1263,7 +1280,7 @@
     const existing = pileData.pads.find((p) => p.id === parsed.id);
     if (existing) {
       setAddFormOpen(false);
-      if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(false);
+      if (isCompactDrawer()) setMobileDrawerOpen(false);
       await selectPad(existing.id);
       return;
     }
@@ -1271,7 +1288,7 @@
     refreshPileJson();
     schedulePileSave(true);
     setAddFormOpen(false);
-    if (window.innerWidth < DESKTOP_BP) setMobileDrawerOpen(false);
+    if (isCompactDrawer()) setMobileDrawerOpen(false);
     await selectPad(parsed.id);
   });
 

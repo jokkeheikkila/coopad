@@ -126,10 +126,16 @@
   const copyBtn = document.getElementById("copy-btn");
   const copyEditBtn = document.getElementById("copy-edit-btn");
   const copyViewBtn = document.getElementById("copy-view-btn");
+  const wrapBtn = document.getElementById("wrap-btn");
   const newBtn = document.getElementById("new-btn");
   const aboutBtn = document.getElementById("about-btn");
   const menuWrap = document.getElementById("menu-wrap");
   const menuBtn = document.getElementById("menu-btn");
+  const mMdBtn = document.getElementById("m-md-btn");
+  const mMdLabel = document.getElementById("m-md-label");
+  const mDiagramBtn = document.getElementById("m-diagram-btn");
+  const mWrapBtn = document.getElementById("m-wrap-btn");
+  const mWrapLabel = document.getElementById("m-wrap-label");
   const mLockBtn = document.getElementById("m-lock-btn");
   const mLockIcon = document.getElementById("m-lock-icon");
   const mLockLabel = document.getElementById("m-lock-label");
@@ -227,6 +233,46 @@
     renderAboutDates();
   }
   updatePadDates(0, 0);
+
+  const WRAP_KEY = "coopad-wrap";
+  function activeWrap() {
+    try { return localStorage.getItem(WRAP_KEY) !== "off"; } catch (_) { return true; }
+  }
+  function applyWrap(on) {
+    editor.setAttribute("wrap", on ? "soft" : "off");
+    editor.classList.toggle("wrap", on);
+    backdropInner.classList.toggle("wrap", on);
+    if (wrapBtn) {
+      wrapBtn.classList.toggle("active", on);
+      wrapBtn.setAttribute("aria-pressed", String(on));
+      const label = on ? "Disable word wrap" : "Enable word wrap";
+      wrapBtn.title = label;
+      wrapBtn.setAttribute("aria-label", label);
+    }
+    if (mWrapBtn) {
+      mWrapBtn.classList.toggle("active", on);
+      mWrapBtn.setAttribute("aria-checked", String(on));
+    }
+    if (mWrapLabel) {
+      mWrapLabel.textContent = on ? "Word wrap: On" : "Word wrap: Off";
+    }
+    syncDocSize();
+    renderColSel();
+  }
+  function toggleWrap() {
+    const next = !editor.classList.contains("wrap");
+    if (next && diagramCtrl.isAsciiToolActive()) {
+      diagramCtrl.pauseDrawingForText();
+    }
+    try { localStorage.setItem(WRAP_KEY, next ? "on" : "off"); } catch (_) {}
+    applyWrap(next);
+  }
+  if (wrapBtn) {
+    wrapBtn.addEventListener("click", () => {
+      toggleWrap();
+      wrapBtn.blur();
+    });
+  }
 
   const THEME_KEY = "coopad-theme";
   const mediaDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
@@ -565,8 +611,9 @@
     const drawB = drawingBounds(drawing);
 
     const hasText = editor.value.length > 0;
+    const isWrap = editor.classList.contains("wrap");
     let textW = vw;
-    if (hasText) {
+    if (hasText && !isWrap) {
       editor.style.width = "1px";
       textW = Math.max(vw, editor.scrollWidth);
       editor.style.width = "";
@@ -580,9 +627,11 @@
 
     let textH = vh;
     if (hasText) {
+      editor.style.width = docSurfaceW + "px";
       editor.style.height = "1px";
       textH = Math.max(vh, editor.scrollHeight);
       editor.style.height = "";
+      editor.style.width = "";
     }
     if (asciiPreviewState) {
       textH = Math.max(textH, backdropInner.scrollHeight);
@@ -2029,6 +2078,30 @@
       menuBtn.blur();
     });
   }
+  if (mMdBtn) {
+    mMdBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setMobileMenuOpen(false);
+      mMdBtn.blur();
+      if (isViewBlocked()) return;
+      setMarkdownOpen(!mdOpen);
+    });
+  }
+  if (mDiagramBtn) {
+    mDiagramBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setMobileMenuOpen(false);
+      mDiagramBtn.blur();
+      openDiagramBuilder();
+    });
+  }
+  if (mWrapBtn) {
+    mWrapBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setMobileMenuOpen(false);
+      toggleWrap();
+    });
+  }
   if (mLockBtn) {
     mLockBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -2200,6 +2273,10 @@
   const MD_DESKTOP_BP = 768;
   const MD_MIN_W = 240;
   const MD_MIN_EDITOR_W = 240;
+  const mediaCoarse = window.matchMedia ? window.matchMedia("(hover: none) and (pointer: coarse)") : null;
+  function isMdSplitMode() {
+    return window.innerWidth >= MD_DESKTOP_BP && !(mediaCoarse && mediaCoarse.matches);
+  }
   let mdOpen = false;
   let mdPreferredOpen = false;
   let mdPreferredW = null;
@@ -2208,6 +2285,10 @@
   let lastRenderedMdText = null;
   let mdScrollLock = null;
   let mdScrollLockTimer = null;
+  let mdSavedCursor = null;
+  let mdPreviewUserScrolled = false;
+  let mdInitialPreviewScrollTop = 0;
+  let mdEditorInteracted = false;
 
   try {
     mdPreferredOpen = localStorage.getItem(MD_OPEN_KEY) === "1";
@@ -2239,7 +2320,7 @@
   window.addEventListener("beforeprint", ensureMarkdownRenderedForPrint);
 
   function getPileDrawerWidth() {
-    if (!isPileMode || window.innerWidth < MD_DESKTOP_BP) return 0;
+    if (!isPileMode || window.innerWidth < MD_DESKTOP_BP || document.body.classList.contains("pile-drawer-collapsed")) return 0;
     const raw = getComputedStyle(document.documentElement).getPropertyValue("--pile-drawer-w");
     const parsed = parseFloat(raw);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 290;
@@ -2253,7 +2334,7 @@
   }
 
   function applyMarkdownWidth(w, persist) {
-    if (window.innerWidth < MD_DESKTOP_BP) return;
+    if (!isMdSplitMode()) return;
     const target = Number.isFinite(w) ? w : Math.round((window.innerWidth - getPileDrawerWidth()) * 0.46);
     const clamped = clampMarkdownWidth(target);
     document.documentElement.style.setProperty("--md-preview-w", clamped + "px");
@@ -2307,12 +2388,139 @@
     }
   }
 
+  function countWrappedRows(line, cpl) {
+    const len = line.length;
+    if (len <= cpl) return 1;
+    let rows = 0;
+    let pos = 0;
+    while (pos < len) {
+      rows++;
+      const end = pos + cpl;
+      if (end >= len) break;
+      let sp = -1;
+      for (let j = end; j > pos; j--) {
+        const ch = line.charCodeAt(j);
+        if (ch === 32 || ch === 9) {
+          sp = j;
+          break;
+        }
+      }
+      pos = sp > pos ? sp + 1 : end;
+    }
+    return rows;
+  }
+
   function getMdScrollMetrics() {
     const cs = getComputedStyle(editor);
-    const padTop = (parseFloat(cs.paddingTop) || 28) * docScale;
-    const lineH = (parseFloat(cs.lineHeight) || 24.75) * docScale;
-    const totalLines = Math.max(1, editor.value.split("\n").length);
-    return { padTop, lineH, totalLines };
+    const m = getEditorMetrics();
+    const padTopUnscaled = m.padT || parseFloat(cs.paddingTop) || 28;
+    const padBottomUnscaled = parseFloat(cs.paddingBottom) || 96;
+    const padLeft = m.padL || parseFloat(cs.paddingLeft) || 32;
+    const padRight = parseFloat(cs.paddingRight) || 32;
+    const lineHUnscaled = m.lineH || parseFloat(cs.lineHeight) || 24.75;
+    const padTop = padTopUnscaled * docScale;
+    const lineH = lineHUnscaled * docScale;
+    const lines = editor.value.split("\n");
+    const totalLines = Math.max(1, lines.length);
+    const isWrap = editor.classList.contains("wrap");
+    let charsPerLine = 0;
+    let lineRows = null;
+    let rowScale = 1;
+    if (isWrap) {
+      const availW = Math.max(m.charW, (editor.clientWidth || stage.clientWidth || 320) - padLeft - padRight);
+      charsPerLine = Math.max(1, Math.floor(availW / m.charW));
+      lineRows = new Array(lines.length);
+      let estTotal = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const r = countWrappedRows(lines[i], charsPerLine);
+        lineRows[i] = r;
+        estTotal += r;
+      }
+      if (estTotal > 0 && editor.scrollHeight > (stage.clientHeight || 0)) {
+        const actualTotal = (editor.scrollHeight - padTopUnscaled - padBottomUnscaled) / lineHUnscaled;
+        if (actualTotal > 0) {
+          rowScale = actualTotal / estTotal;
+        }
+      }
+    }
+    return { padTop, lineH, lines, totalLines, isWrap, lineRows, rowScale };
+  }
+
+  function scrollTopToSourceLine(scrollTop, metrics) {
+    const m = metrics || getMdScrollMetrics();
+    const targetVisual = Math.max(0, (scrollTop - m.padTop) / m.lineH);
+    if (!m.isWrap || !m.lineRows) {
+      return Math.min(m.totalLines, targetVisual);
+    }
+    const scaledTarget = targetVisual / m.rowScale;
+    let visual = 0;
+    for (let i = 0; i < m.lineRows.length; i++) {
+      const rows = m.lineRows[i];
+      if (visual + rows > scaledTarget) {
+        return i + (scaledTarget - visual) / rows;
+      }
+      visual += rows;
+    }
+    return m.totalLines;
+  }
+
+  function sourceLineToScrollTop(sourceLine, metrics) {
+    const m = metrics || getMdScrollMetrics();
+    const clampedLine = Math.max(0, Math.min(m.totalLines, sourceLine));
+    if (!m.isWrap || !m.lineRows) {
+      return m.padTop + clampedLine * m.lineH;
+    }
+    const whole = Math.floor(clampedLine);
+    const frac = clampedLine - whole;
+    let visual = 0;
+    for (let i = 0; i < whole && i < m.lineRows.length; i++) {
+      visual += m.lineRows[i];
+    }
+    if (frac > 0 && whole < m.lineRows.length) {
+      visual += frac * m.lineRows[whole];
+    }
+    return m.padTop + visual * m.rowScale * m.lineH;
+  }
+
+  function lineToCharOffset(text, lineIndex) {
+    if (lineIndex <= 0) return 0;
+    let idx = 0;
+    let line = 0;
+    while (line < lineIndex && idx < text.length) {
+      const nl = text.indexOf("\n", idx);
+      if (nl === -1) return text.length;
+      idx = nl + 1;
+      line++;
+    }
+    return Math.min(idx, text.length);
+  }
+
+  function getPreviewTopSourceLine() {
+    if (!mdPreviewScroll) return 0;
+    const prevTop = mdPreviewScroll.scrollTop;
+    if (prevTop <= 1) return 0;
+    const maxPrev = mdPreviewScroll.scrollHeight - mdPreviewScroll.clientHeight;
+    const { totalLines } = getMdScrollMetrics();
+    const blocks = getPreviewBlocks();
+    if (blocks.length >= 2) {
+      let prev = { line: 0, top: 0 };
+      let next = { line: totalLines, top: mdPreviewScroll.scrollHeight };
+      for (let i = 0; i < blocks.length; i++) {
+        if (blocks[i].top <= prevTop) {
+          prev = blocks[i];
+        } else {
+          next = blocks[i];
+          break;
+        }
+      }
+      const span = Math.max(1, next.top - prev.top);
+      const ratio = Math.max(0, Math.min(1, (prevTop - prev.top) / span));
+      return Math.max(0, Math.min(totalLines - 1, prev.line + ratio * (next.line - prev.line)));
+    }
+    if (maxPrev > 0) {
+      return Math.max(0, Math.min(totalLines - 1, (prevTop / maxPrev) * (totalLines - 1)));
+    }
+    return 0;
   }
 
   function getPreviewBlocks() {
@@ -2352,13 +2560,13 @@
       mdPreviewScroll.scrollTop = maxPrev;
       return;
     }
-    const { padTop, lineH, totalLines } = getMdScrollMetrics();
-    const curLine = Math.max(0, (stage.scrollTop - padTop) / lineH);
+    const metrics = getMdScrollMetrics();
+    const curLine = scrollTopToSourceLine(stage.scrollTop, metrics);
     const blocks = getPreviewBlocks();
     let targetTop;
     if (blocks.length >= 2) {
       let prev = { line: 0, top: 0 };
-      let next = { line: totalLines, top: mdPreviewScroll.scrollHeight };
+      let next = { line: metrics.totalLines, top: mdPreviewScroll.scrollHeight };
       for (let i = 0; i < blocks.length; i++) {
         if (blocks[i].line <= curLine) {
           prev = blocks[i];
@@ -2381,10 +2589,13 @@
 
   function syncEditorScrollFromPreview() {
     if (!mdOpen || !mdPreviewScroll || mdScrollLock === "editor") return;
+    const prevTop = mdPreviewScroll.scrollTop;
+    if (Math.abs(prevTop - mdInitialPreviewScrollTop) > 4) {
+      mdPreviewUserScrolled = true;
+    }
     const maxStage = stage.scrollHeight - stage.clientHeight;
     const maxPrev = mdPreviewScroll.scrollHeight - mdPreviewScroll.clientHeight;
     if (maxStage <= 0) return;
-    const prevTop = mdPreviewScroll.scrollTop;
     if (prevTop <= 1) {
       lockScrollSync("preview");
       stage.scrollTop = 0;
@@ -2395,29 +2606,9 @@
       stage.scrollTop = maxStage;
       return;
     }
-    const { padTop, lineH, totalLines } = getMdScrollMetrics();
-    const blocks = getPreviewBlocks();
-    let targetTop;
-    if (blocks.length >= 2) {
-      let prev = { line: 0, top: 0 };
-      let next = { line: totalLines, top: mdPreviewScroll.scrollHeight };
-      for (let i = 0; i < blocks.length; i++) {
-        if (blocks[i].top <= prevTop) {
-          prev = blocks[i];
-        } else {
-          next = blocks[i];
-          break;
-        }
-      }
-      const span = Math.max(1, next.top - prev.top);
-      const ratio = Math.max(0, Math.min(1, (prevTop - prev.top) / span));
-      const targetLine = prev.line + ratio * (next.line - prev.line);
-      targetTop = padTop + targetLine * lineH;
-    } else if (maxPrev > 0) {
-      targetTop = (prevTop / maxPrev) * maxStage;
-    } else {
-      targetTop = 0;
-    }
+    const metrics = getMdScrollMetrics();
+    const targetLine = getPreviewTopSourceLine();
+    const targetTop = sourceLineToScrollTop(targetLine, metrics);
     lockScrollSync("preview");
     stage.scrollTop = Math.max(0, Math.min(maxStage, Math.round(targetTop)));
   }
@@ -2425,6 +2616,25 @@
   function setMarkdownOpen(open, persist = true) {
     if (!mdPreview || !mdBtn) return;
     const next = Boolean(open && !noPadSelected);
+    const wasOpen = mdOpen;
+    let wasScrolled = false;
+    let previewTargetLine = null;
+
+    if (next && !wasOpen) {
+      mdSavedCursor = {
+        start: editor.selectionStart || 0,
+        end: editor.selectionEnd || 0,
+        scrollTop: stage.scrollTop,
+      };
+      mdPreviewUserScrolled = false;
+      mdEditorInteracted = false;
+    } else if (!next && wasOpen) {
+      wasScrolled = mdPreviewUserScrolled;
+      if (wasScrolled) {
+        previewTargetLine = getPreviewTopSourceLine();
+      }
+    }
+
     mdOpen = next;
     if (persist) {
       mdPreferredOpen = Boolean(open);
@@ -2436,24 +2646,68 @@
     document.body.classList.toggle("md-open", next);
     mdBtn.classList.toggle("active", next);
     mdBtn.setAttribute("aria-pressed", String(next));
+    if (mMdBtn) {
+      mMdBtn.classList.toggle("active", next);
+      mMdBtn.setAttribute("aria-pressed", String(next));
+    }
+    if (mMdLabel) {
+      mMdLabel.textContent = next ? "Hide preview" : "Show preview";
+    }
     if (next) {
       applyMarkdownWidth(mdPreferredW, false);
       lastRenderedMdText = null;
       renderMarkdownNow();
       syncDocSize();
-      requestAnimationFrame(syncPreviewScrollFromEditor);
+      requestAnimationFrame(() => {
+        syncPreviewScrollFromEditor();
+        mdInitialPreviewScrollTop = mdPreviewScroll ? mdPreviewScroll.scrollTop : 0;
+      });
     } else {
       syncDocSize();
+      if (wasOpen && !isEditorBlocked()) {
+        const maxStage = Math.max(0, stage.scrollHeight - stage.clientHeight);
+        if (wasScrolled && previewTargetLine !== null) {
+          const offset = lineToCharOffset(editor.value, Math.round(previewTargetLine));
+          const targetTop = Math.max(0, Math.min(maxStage, Math.round(sourceLineToScrollTop(previewTargetLine))));
+          editor.focus({ preventScroll: true });
+          editor.setSelectionRange(offset, offset);
+          stage.scrollTop = targetTop;
+        } else if (mdSavedCursor && !mdEditorInteracted) {
+          const start = Math.min(mdSavedCursor.start, editor.value.length);
+          const end = Math.min(mdSavedCursor.end, editor.value.length);
+          const targetTop = Math.max(0, Math.min(maxStage, mdSavedCursor.scrollTop));
+          editor.focus({ preventScroll: true });
+          editor.setSelectionRange(start, end);
+          stage.scrollTop = targetTop;
+        }
+      }
+      mdSavedCursor = null;
+      mdPreviewUserScrolled = false;
+      mdEditorInteracted = false;
     }
   }
 
   if (mdBtn) {
-    mdBtn.addEventListener("click", () => {
+    mdBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
       if (isViewBlocked()) return;
-      setMarkdownOpen(!mdOpen);
       mdBtn.blur();
+      setMarkdownOpen(!mdOpen);
     });
   }
+
+  editor.addEventListener("pointerdown", () => {
+    if (mdOpen) {
+      mdEditorInteracted = true;
+      mdPreviewUserScrolled = false;
+    }
+  });
+  editor.addEventListener("keydown", () => {
+    if (mdOpen) {
+      mdEditorInteracted = true;
+      mdPreviewUserScrolled = false;
+    }
+  });
 
   function slugifyHeadingText(text) {
     return String(text || "")
@@ -2486,6 +2740,7 @@
         seen.set(base, n + 1);
         const slug = n === 0 ? base : base + "-" + n;
         if (slug === targetSlug) {
+          mdPreviewUserScrolled = true;
           mdPreviewScroll.scrollTo({ top: Math.max(0, h.offsetTop - 16), behavior: "smooth" });
           break;
         }
@@ -2503,7 +2758,7 @@
     let mdStartX = 0;
     let mdStartW = 0;
     mdResizeHandle.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0 || window.innerWidth < MD_DESKTOP_BP) return;
+      if (ev.button !== 0 || !isMdSplitMode()) return;
       ev.preventDefault();
       resizingMd = true;
       mdStartX = ev.clientX;
@@ -2536,7 +2791,7 @@
   }
 
   window.addEventListener("resize", () => {
-    if (mdOpen && window.innerWidth >= MD_DESKTOP_BP) {
+    if (mdOpen && isMdSplitMode()) {
       applyMarkdownWidth(mdPreferredW, false);
     }
   });
@@ -2667,7 +2922,7 @@
       diagNodesList.textContent = "";
       diagNodes.forEach((node, idx) => {
         const row = document.createElement("div");
-        row.className = "diag-row";
+        row.className = "diag-row diag-row-node";
 
         const labelInp = document.createElement("input");
         labelInp.type = "text";
@@ -2723,7 +2978,7 @@
       diagStepsList.textContent = "";
       diagSteps.forEach((step, idx) => {
         const row = document.createElement("div");
-        row.className = "diag-row";
+        row.className = "diag-row diag-row-step";
 
         const fromInp = document.createElement("input");
         fromInp.type = "text";
@@ -2765,6 +3020,7 @@
 
         const msgInp = document.createElement("input");
         msgInp.type = "text";
+        msgInp.className = "diag-step-msg";
         msgInp.value = step.text;
         msgInp.placeholder = "Message";
         msgInp.setAttribute("aria-label", "Message");
@@ -2812,7 +3068,7 @@
     diagEdgesList.textContent = "";
     diagEdges.forEach((edge, idx) => {
       const row = document.createElement("div");
-      row.className = "diag-row";
+      row.className = "diag-row diag-row-edge";
 
       const fromSel = document.createElement("select");
       fromSel.setAttribute("data-node-sel", "from");
@@ -2832,16 +3088,17 @@
       const connSel = document.createElement("select");
       connSel.className = "diag-style-sel";
       connSel.setAttribute("aria-label", "Line type");
-      for (const [val, txt] of [
-        ["arrow", "→ Arrow"],
-        ["line", "— Line"],
-        ["dashed-arrow", "⇢ Dashed arrow"],
-        ["dashed-line", "┄ Dashed line"],
-        ["both-arrows", "↔ Both arrows"],
+      for (const [val, txt, title] of [
+        ["arrow", "→", "Arrow"],
+        ["line", "—", "Line"],
+        ["dashed-arrow", "⇢", "Dashed arrow"],
+        ["dashed-line", "┄", "Dashed line"],
+        ["both-arrows", "↔", "Both arrows"],
       ]) {
         const opt = document.createElement("option");
         opt.value = val;
         opt.textContent = txt;
+        opt.title = title;
         if ((edge.connector || "arrow") === val) opt.selected = true;
         connSel.appendChild(opt);
       }
@@ -2867,6 +3124,7 @@
 
       const lblInp = document.createElement("input");
       lblInp.type = "text";
+      lblInp.className = "diag-edge-label";
       lblInp.value = edge.label || "";
       lblInp.placeholder = "Label (optional)";
       lblInp.setAttribute("aria-label", "Line label");
@@ -2970,7 +3228,7 @@
       replaceRange(selStart, selEnd, insertText, pos, pos);
     }
     diagramDialog.close();
-    if (!mdOpen && window.innerWidth >= MD_DESKTOP_BP) {
+    if (!mdOpen && isMdSplitMode()) {
       setMarkdownOpen(true);
     } else {
       scheduleMarkdownRender();
@@ -3021,6 +3279,9 @@
       while (diagNodes.some((n) => n.id === id)) id = "N" + diagNodeSeq++;
       diagNodes.push({ id, label: "Step " + diagNodes.length, shape: "rect" });
       renderDiagramBuilderUi();
+      if (diagNodesList.lastElementChild) {
+        diagNodesList.lastElementChild.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
     });
   }
   if (diagAddEdgeBtn) {
@@ -3028,10 +3289,19 @@
       if (!diagNodes.length) {
         diagNodes.push({ id: "A", label: "Start", shape: "round" });
       }
-      const from = diagNodes[Math.max(0, diagNodes.length - 2)].id;
-      const to = diagNodes[diagNodes.length - 1].id;
+      const lastEdge = diagEdges[diagEdges.length - 1];
+      let from = diagNodes[Math.max(0, diagNodes.length - 2)].id;
+      let to = diagNodes[diagNodes.length - 1].id;
+      if (lastEdge && diagNodes.some((n) => n.id === lastEdge.to)) {
+        from = lastEdge.to;
+        const fromIdx = diagNodes.findIndex((n) => n.id === from);
+        to = diagNodes[(fromIdx + 1) % diagNodes.length].id;
+      }
       diagEdges.push({ from, to, label: "", connector: "arrow" });
       renderDiagramBuilderUi();
+      if (diagEdgesList.lastElementChild) {
+        diagEdgesList.lastElementChild.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
     });
   }
   if (diagAddStepBtn) {
@@ -3044,6 +3314,9 @@
         dashed: false,
       });
       renderDiagramBuilderUi();
+      if (diagStepsList.lastElementChild) {
+        diagStepsList.lastElementChild.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
     });
   }
 
@@ -3579,7 +3852,7 @@
     getActivePadId: () => padId,
     setPileDates: updatePileDates,
     syncLayout: () => {
-      if (mdOpen && window.innerWidth >= MD_DESKTOP_BP) {
+      if (mdOpen && isMdSplitMode()) {
         applyMarkdownWidth(mdPreferredW, false);
       }
       syncDocSize();
@@ -3685,6 +3958,6 @@
   }
 
   diagramCtrl.exitDrawMode();
-  syncDocSize();
+  applyWrap(activeWrap());
   init();
 })();
