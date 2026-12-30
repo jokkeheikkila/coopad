@@ -1939,16 +1939,37 @@ async function makeKey() {
   assert.ok(hugeHeading.includes("<h1"));
 }
 
-// Custom Mermaid SVG renderer & builder generator tests (static/mermaid.js)
+// Mermaid builder parser/generator & async official Mermaid hydration tests (static/mermaid.js)
 {
-  const mmWin = {};
+  const mmWin = {
+    mermaid: {
+      inits: [],
+      initialize(cfg) {
+        this.inits.push(cfg);
+      },
+      async render(id, code) {
+        if (code.includes("SYNTAX_ERROR")) throw new Error("Parse error");
+        return {
+          svg:
+            '<svg id="' +
+            id +
+            '" data-theme="' +
+            (this.inits[this.inits.length - 1]?.themeVariables?.darkMode ? "dark" : "light") +
+            '">' +
+            code.replace(/</g, "&lt;") +
+            "</svg>",
+        };
+      },
+    },
+  };
   new Function("window", mermaidJs)(mmWin);
   new Function("window", markdownJs)(mmWin);
   const mm = mmWin.CoopadMermaid;
   const md = mmWin.CoopadMarkdown;
-  assert.ok(mm && typeof mm.renderMermaidSvg === "function");
+  assert.ok(mm && typeof mm.renderMermaidAsync === "function");
+  assert.ok(typeof mm.hydrateMermaidBlocks === "function");
 
-  // Flowchart round-trip & SVG render
+  // Flowchart round-trip
   const flowCode = mm.generateFlowchart({
     dir: "LR",
     nodes: [
@@ -1971,22 +1992,8 @@ async function makeKey() {
   assert.equal(flowParsed.edges[1].style, "dashed");
   assert.equal(flowParsed.edges[2].arrowEnd, false);
   assert.equal(flowParsed.edges[2].style, "solid");
-  const flowSvg = mm.renderMermaidSvg(flowCode);
-  assert.equal(flowSvg.ok, true);
-  assert.ok(flowSvg.svg.includes("<svg "));
-  assert.ok(flowSvg.svg.includes("Client"));
-  assert.ok(flowSvg.svg.includes("HTTP"));
-  assert.ok(flowSvg.svg.includes("mm-dashed"));
 
-  // Cyclic flowchart & XSS escaping
-  const cycleSvg = mm.renderMermaidSvg(
-    "flowchart TD\n  A[<script>alert(1)</script>] --> B{Retry?}\n  B -->|Yes| A"
-  );
-  assert.equal(cycleSvg.ok, true);
-  assert.ok(!cycleSvg.svg.includes("<script>"));
-  assert.ok(cycleSvg.svg.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
-
-  // Sequence diagram round-trip & SVG render
+  // Sequence diagram round-trip
   const seqCode = mm.generateSequence({
     steps: [
       { from: "User", to: "Server", text: "Login", dashed: false },
@@ -1996,23 +2003,48 @@ async function makeKey() {
   const seqParsed = mm.parseSequence(seqCode);
   assert.equal(seqParsed.participants.length, 2);
   assert.equal(seqParsed.steps.length, 2);
-  const seqSvg = mm.renderMermaidSvg(seqCode);
-  assert.equal(seqSvg.ok, true);
-  assert.ok(seqSvg.svg.includes("Login"));
-  assert.ok(seqSvg.svg.includes("Token"));
 
-  // Markdown renders ```mermaid blocks via CoopadMermaid
-  const mdWithMermaid = md.renderMarkdown("# Doc\n\n```mermaid\n" + flowCode + "\n```");
-  assert.ok(mdWithMermaid.includes('<div class="md-mermaid" data-line="2"><svg '));
+  // Markdown emits a pending Mermaid container with safe code fallback before hydration
+  const mdPending = md.renderMarkdown("# Doc\n\n```mermaid\n" + flowCode + "\n```");
+  assert.ok(mdPending.includes('<div class="md-mermaid md-mermaid-pending" data-line="2" data-mermaid-src="'));
+  assert.ok(mdPending.includes('<code class="language-mermaid">'));
 
-  // SEC-04 regression: Cartesian `&` edge bomb in Mermaid is bounded and falls back to <pre><code>
+  // Async render initializes Mermaid with strict security & caches per theme
+  const lightRes = await mm.renderMermaidAsync(flowCode, "light");
+  assert.equal(lightRes.ok, true);
+  assert.ok(lightRes.svg.includes('data-theme="light"'));
+  assert.equal(mmWin.mermaid.inits[0].securityLevel, "strict");
+  assert.equal(mmWin.mermaid.inits[0].htmlLabels, false);
+  assert.equal(mmWin.mermaid.inits[0].suppressErrorRendering, true);
+
+  // Once cached, Markdown renders the cached SVG synchronously without pending class
+  const mdCached = md.renderMarkdown("# Doc\n\n```mermaid\n" + flowCode + "\n```");
+  assert.ok(mdCached.includes('<div class="md-mermaid" data-line="2"'));
+  assert.ok(!mdCached.includes("md-mermaid-pending"));
+  assert.ok(mdCached.includes("<svg "));
+
+  // Dark theme re-initializes Mermaid and caches separately
+  const darkRes = await mm.renderMermaidAsync(flowCode, "dark");
+  assert.equal(darkRes.ok, true);
+  assert.ok(darkRes.svg.includes('data-theme="dark"'));
+
+  // Syntax errors fail cleanly without throwing
+  const errRes = await mm.renderMermaidAsync("flowchart TD\n  SYNTAX_ERROR", "light");
+  assert.equal(errRes.ok, false);
+
+  // SEC-04 regression: Cartesian `&` edge bomb in builder parser is bounded
   const leftChain = Array.from({ length: 30 }, (_, i) => "L" + i).join(" & ");
   const rightChain = Array.from({ length: 30 }, (_, i) => "R" + i).join(" & ");
   const bombCode = "flowchart LR\n  " + leftChain + " --> " + rightChain;
-  const bombRes = mm.renderMermaidSvg(bombCode);
-  assert.equal(bombRes.ok, false, "900-edge Cartesian expansion must exceed MAX_FLOW_EDGES");
-  const bombMd = md.renderMarkdown("```mermaid\n" + bombCode + "\n```");
-  assert.ok(bombMd.includes('<code class="language-mermaid">'), "oversized Mermaid block must fall back to safe code block");
+  assert.equal(mm.parseFlowchart(bombCode), null, "900-edge Cartesian expansion must exceed MAX_FLOW_EDGES");
+
+  // Oversized Mermaid source (> MAX_MERMAID_SOURCE_CHARS) is rejected and rendered as plain code block
+  const hugeCode = "flowchart LR\n" + "  A --> B\n".repeat(4000);
+  const hugeRes = await mm.renderMermaidAsync(hugeCode, "light");
+  assert.equal(hugeRes.ok, false);
+  const hugeMd = md.renderMarkdown("```mermaid\n" + hugeCode + "\n```");
+  assert.ok(hugeMd.includes('<code class="language-mermaid">'));
+  assert.ok(!hugeMd.includes("data-mermaid-src="), "oversized Mermaid block must not be hydrated");
 }
 
 console.log("All frontend tests passed!");

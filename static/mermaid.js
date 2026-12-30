@@ -6,15 +6,14 @@
   const MAX_FLOW_EDGES = 300;
   const MAX_SEQ_PARTICIPANTS = 60;
   const MAX_SEQ_STEPS = 250;
+  const MAX_MERMAID_SOURCE_CHARS = 32768;
+  const MERMAID_SCRIPT_URL = "/mermaid.min.js?v=11.17.2";
+  const MAX_CACHE_ENTRIES = 64;
 
-  function esc(str) {
-    return String(str == null ? "" : str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
+  const svgCache = new Map();
+  let mermaidLoadPromise = null;
+  let initializedTheme = null;
+  let renderQueue = Promise.resolve();
 
   function unquote(s) {
     const t = String(s || "").trim();
@@ -35,42 +34,7 @@
     return /^[0-9]/.test(clean) ? "N_" + clean : clean;
   }
 
-  function wrapLines(text, maxChars) {
-    const rawLines = String(text || "").split(/<br\s*\/?>|\n/i);
-    const out = [];
-    for (const raw of rawLines) {
-      const words = raw.trim().split(/\s+/).filter(Boolean);
-      if (!words.length) {
-        out.push("");
-        continue;
-      }
-      let cur = "";
-      for (const w of words) {
-        if (!cur) {
-          cur = w;
-        } else if (cur.length + 1 + w.length <= maxChars) {
-          cur += " " + w;
-        } else {
-          out.push(cur);
-          cur = w;
-        }
-      }
-      if (cur) out.push(cur);
-    }
-    return out.length ? out : [""];
-  }
-
-  function measureTextBox(lines, charW, lineH, padX, padY, minW, minH) {
-    let maxLen = 0;
-    for (const l of lines) {
-      if (l.length > maxLen) maxLen = l.length;
-    }
-    const w = Math.max(minW, Math.ceil(maxLen * charW + padX * 2));
-    const h = Math.max(minH, Math.ceil(lines.length * lineH + padY * 2));
-    return { w, h };
-  }
-
-  // ---------- Flowchart Parser ----------
+  // ---------- Flowchart Parser & Generator (for visual Diagram Builder) ----------
 
   function parseNodeToken(token) {
     const s = token.trim();
@@ -293,477 +257,7 @@
     return lines.join("\n");
   }
 
-  // ---------- Flowchart Layout & SVG Renderer ----------
-
-  function renderFlowchartSvg(graph) {
-    const nodes = graph.nodes;
-    const edges = graph.edges;
-    if (!nodes.length) {
-      return '<svg class="md-mermaid-svg" viewBox="0 0 240 60" role="img" aria-label="Empty diagram"><text x="120" y="34" text-anchor="middle" class="mm-muted">Empty flowchart</text></svg>';
-    }
-
-    const horizontal = graph.dir === "LR" || graph.dir === "RL";
-    const reversed = graph.dir === "RL" || graph.dir === "BT";
-
-    // Measure each node.
-    const nodeInfo = new Map();
-    for (const n of nodes) {
-      const lines = wrapLines(n.label, n.shape === "diamond" ? 16 : 22);
-      const box = measureTextBox(lines, 7.8, 17, 16, 10, 68, 38);
-      let w = box.w;
-      let h = box.h;
-      if (n.shape === "diamond") {
-        w = Math.max(84, Math.ceil(box.w * 1.38));
-        h = Math.max(58, Math.ceil(box.h * 1.48));
-      } else if (n.shape === "circle") {
-        const d = Math.max(box.w, box.h, 54);
-        w = d;
-        h = d;
-      } else if (n.shape === "cylinder") {
-        h += 12;
-      }
-      nodeInfo.set(n.id, { ...n, lines, w, h, layer: 0, order: 0, x: 0, y: 0 });
-    }
-
-    // Assign layers via longest-path BFS (cycle-safe).
-    const outAdj = new Map();
-    const inDeg = new Map();
-    for (const n of nodes) {
-      outAdj.set(n.id, []);
-      inDeg.set(n.id, 0);
-    }
-    for (const e of edges) {
-      if (e.from === e.to) continue;
-      if (outAdj.has(e.from) && inDeg.has(e.to)) {
-        outAdj.get(e.from).push(e.to);
-        inDeg.set(e.to, inDeg.get(e.to) + 1);
-      }
-    }
-
-    const layerOf = new Map();
-    const roots = nodes.filter((n) => inDeg.get(n.id) === 0).map((n) => n.id);
-    if (!roots.length) roots.push(nodes[0].id);
-
-    const queue = [];
-    const visited = new Set();
-    for (const r of roots) {
-      layerOf.set(r, 0);
-      visited.add(r);
-      queue.push(r);
-    }
-
-    // Relax edges up to N times to approximate longest path without cycling forever.
-    const maxIter = Math.max(1, nodes.length);
-    for (let iter = 0; iter < maxIter; iter++) {
-      let changed = false;
-      for (const e of edges) {
-        if (e.from === e.to) continue;
-        const lf = layerOf.has(e.from) ? layerOf.get(e.from) : 0;
-        if (!layerOf.has(e.from)) layerOf.set(e.from, lf);
-        const curT = layerOf.has(e.to) ? layerOf.get(e.to) : -1;
-        // Avoid pushing back-edges past nodes.length.
-        if (lf + 1 > curT && lf + 1 < nodes.length) {
-          layerOf.set(e.to, lf + 1);
-          changed = true;
-        }
-      }
-      if (!changed) break;
-    }
-    for (const n of nodes) {
-      if (!layerOf.has(n.id)) layerOf.set(n.id, 0);
-    }
-
-    let maxLayer = 0;
-    for (const lv of layerOf.values()) {
-      if (lv > maxLayer) maxLayer = lv;
-    }
-
-    const layers = Array.from({ length: maxLayer + 1 }, () => []);
-    for (const n of nodes) {
-      const lv = reversed ? maxLayer - layerOf.get(n.id) : layerOf.get(n.id);
-      const info = nodeInfo.get(n.id);
-      info.layer = lv;
-      layers[lv].push(info);
-    }
-
-    // Layout coordinates.
-    const PAD = 24;
-    const LAYER_GAP = horizontal ? 64 : 52;
-    const NODE_GAP = horizontal ? 26 : 30;
-
-    // Compute per-layer primary & secondary extents.
-    const layerPrimary = layers.map((arr) =>
-      arr.reduce((mx, n) => Math.max(mx, horizontal ? n.w : n.h), 0)
-    );
-    const layerSecondary = layers.map((arr) =>
-      arr.reduce((sum, n) => sum + (horizontal ? n.h : n.w), 0) +
-      Math.max(0, arr.length - 1) * NODE_GAP
-    );
-    const maxSecondary = Math.max(80, ...layerSecondary);
-
-    let primaryPos = PAD;
-    for (let lv = 0; lv < layers.length; lv++) {
-      const arr = layers[lv];
-      const secTotal = layerSecondary[lv];
-      let secPos = PAD + Math.round((maxSecondary - secTotal) / 2);
-      for (const n of arr) {
-        if (horizontal) {
-          n.x = primaryPos + Math.round((layerPrimary[lv] - n.w) / 2);
-          n.y = secPos;
-          secPos += n.h + NODE_GAP;
-        } else {
-          n.x = secPos;
-          n.y = primaryPos + Math.round((layerPrimary[lv] - n.h) / 2);
-          secPos += n.w + NODE_GAP;
-        }
-      }
-      primaryPos += layerPrimary[lv] + LAYER_GAP;
-    }
-
-    const totalPrimary = primaryPos - LAYER_GAP + PAD;
-    const totalSecondary = maxSecondary + PAD * 2;
-    const svgW = Math.max(160, horizontal ? totalPrimary : totalSecondary);
-    const svgH = Math.max(80, horizontal ? totalSecondary : totalPrimary);
-
-    const markerId = "mm-arrow-" + ++svgIdSeq;
-    const markerStartId = "mm-arrow-s-" + svgIdSeq;
-    const parts = [];
-    parts.push(
-      '<svg class="md-mermaid-svg" viewBox="0 0 ' +
-        svgW +
-        " " +
-        svgH +
-        '" width="' +
-        svgW +
-        '" height="' +
-        svgH +
-        '" role="img" aria-label="Flowchart diagram">'
-    );
-    parts.push(
-      "<defs>" +
-        '<marker id="' +
-        markerId +
-        '" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">' +
-        '<path d="M 0 1.2 L 9 5 L 0 8.8 z" class="mm-arrow"/>' +
-        "</marker>" +
-        '<marker id="' +
-        markerStartId +
-        '" viewBox="0 0 10 10" refX="1.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">' +
-        '<path d="M 10 1.2 L 1 5 L 10 8.8 z" class="mm-arrow"/>' +
-        "</marker>" +
-        "</defs>"
-    );
-
-    // Draw edges first so nodes sit cleanly on top.
-    for (const e of edges) {
-      const a = nodeInfo.get(e.from);
-      const b = nodeInfo.get(e.to);
-      if (!a || !b) continue;
-
-      let d = "";
-      let lx = 0;
-      let ly = 0;
-
-      if (a.id === b.id) {
-        // Self-loop above node
-        const cx = a.x + a.w / 2;
-        const top = a.y;
-        d =
-          "M " +
-          (cx - 10) +
-          " " +
-          top +
-          " C " +
-          (cx - 28) +
-          " " +
-          (top - 34) +
-          ", " +
-          (cx + 28) +
-          " " +
-          (top - 34) +
-          ", " +
-          (cx + 10) +
-          " " +
-          top;
-        lx = cx;
-        ly = top - 28;
-      } else if (horizontal) {
-        const forward = b.x >= a.x;
-        const x1 = forward ? a.x + a.w : a.x;
-        const y1 = a.y + a.h / 2;
-        const x2 = forward ? b.x : b.x + b.w;
-        const y2 = b.y + b.h / 2;
-        if (forward && b.layer > a.layer) {
-          const dx = Math.max(24, Math.abs(x2 - x1) * 0.45);
-          d =
-            "M " +
-            x1 +
-            " " +
-            y1 +
-            " C " +
-            (x1 + dx) +
-            " " +
-            y1 +
-            ", " +
-            (x2 - dx) +
-            " " +
-            y2 +
-            ", " +
-            x2 +
-            " " +
-            y2;
-          lx = (x1 + x2) / 2;
-          ly = (y1 + y2) / 2;
-        } else {
-          // Back-edge or same-layer edge: curve gently above/below
-          const bend = Math.min(a.y, b.y) - 24;
-          const sx = a.x + a.w / 2;
-          const sy = a.y;
-          const ex = b.x + b.w / 2;
-          const ey = b.y;
-          d =
-            "M " +
-            sx +
-            " " +
-            sy +
-            " C " +
-            sx +
-            " " +
-            bend +
-            ", " +
-            ex +
-            " " +
-            bend +
-            ", " +
-            ex +
-            " " +
-            ey;
-          lx = (sx + ex) / 2;
-          ly = bend + 6;
-        }
-      } else {
-        const forward = b.y >= a.y;
-        const x1 = a.x + a.w / 2;
-        const y1 = forward ? a.y + a.h : a.y;
-        const x2 = b.x + b.w / 2;
-        const y2 = forward ? b.y : b.y + b.h;
-        if (forward && b.layer > a.layer) {
-          const dy = Math.max(20, Math.abs(y2 - y1) * 0.45);
-          d =
-            "M " +
-            x1 +
-            " " +
-            y1 +
-            " C " +
-            x1 +
-            " " +
-            (y1 + dy) +
-            ", " +
-            x2 +
-            " " +
-            (y2 - dy) +
-            ", " +
-            x2 +
-            " " +
-            y2;
-          lx = (x1 + x2) / 2;
-          ly = (y1 + y2) / 2;
-        } else {
-          const bend = Math.max(a.x + a.w, b.x + b.w) + 28;
-          const sx = a.x + a.w;
-          const sy = a.y + a.h / 2;
-          const ex = b.x + b.w;
-          const ey = b.y + b.h / 2;
-          d =
-            "M " +
-            sx +
-            " " +
-            sy +
-            " C " +
-            bend +
-            " " +
-            sy +
-            ", " +
-            bend +
-            " " +
-            ey +
-            ", " +
-            ex +
-            " " +
-            ey;
-          lx = bend - 6;
-          ly = (sy + ey) / 2;
-        }
-      }
-
-      const cls =
-        "mm-edge" +
-        (e.style === "dashed" ? " mm-dashed" : e.style === "thick" ? " mm-thick" : "");
-      const mEnd = e.arrowEnd ? ' marker-end="url(#' + markerId + ')"' : "";
-      const mStart = e.arrowStart ? ' marker-start="url(#' + markerStartId + ')"' : "";
-      parts.push('<path class="' + cls + '" d="' + d + '"' + mStart + mEnd + "/>");
-
-      if (e.label) {
-        const lw = Math.max(22, Math.ceil(e.label.length * 6.8 + 12));
-        const lh = 20;
-        parts.push(
-          '<rect class="mm-edge-bg" x="' +
-            Math.round(lx - lw / 2) +
-            '" y="' +
-            Math.round(ly - lh / 2) +
-            '" width="' +
-            lw +
-            '" height="' +
-            lh +
-            '" rx="4"/>' +
-            '<text class="mm-edge-label" x="' +
-            Math.round(lx) +
-            '" y="' +
-            Math.round(ly + 4) +
-            '" text-anchor="middle">' +
-            esc(e.label) +
-            "</text>"
-        );
-      }
-    }
-
-    // Draw nodes.
-    for (const n of nodeInfo.values()) {
-      const cx = n.x + n.w / 2;
-      const cy = n.y + n.h / 2;
-      let shapeEl = "";
-      if (n.shape === "diamond") {
-        const pts =
-          cx +
-          "," +
-          n.y +
-          " " +
-          (n.x + n.w) +
-          "," +
-          cy +
-          " " +
-          cx +
-          "," +
-          (n.y + n.h) +
-          " " +
-          n.x +
-          "," +
-          cy;
-        shapeEl = '<polygon class="mm-node mm-node-diamond" points="' + pts + '"/>';
-      } else if (n.shape === "circle") {
-        shapeEl =
-          '<circle class="mm-node" cx="' +
-          cx +
-          '" cy="' +
-          cy +
-          '" r="' +
-          Math.round(n.w / 2) +
-          '"/>';
-      } else if (n.shape === "stadium") {
-        shapeEl =
-          '<rect class="mm-node" x="' +
-          n.x +
-          '" y="' +
-          n.y +
-          '" width="' +
-          n.w +
-          '" height="' +
-          n.h +
-          '" rx="' +
-          Math.round(n.h / 2) +
-          '"/>';
-      } else if (n.shape === "round") {
-        shapeEl =
-          '<rect class="mm-node" x="' +
-          n.x +
-          '" y="' +
-          n.y +
-          '" width="' +
-          n.w +
-          '" height="' +
-          n.h +
-          '" rx="12"/>';
-      } else if (n.shape === "cylinder") {
-        const ry = 7;
-        const rx = n.w / 2;
-        const topY = n.y + ry;
-        const botY = n.y + n.h - ry;
-        shapeEl =
-          '<path class="mm-node" d="M ' +
-          n.x +
-          " " +
-          topY +
-          " A " +
-          rx +
-          " " +
-          ry +
-          " 0 0 1 " +
-          (n.x + n.w) +
-          " " +
-          topY +
-          " L " +
-          (n.x + n.w) +
-          " " +
-          botY +
-          " A " +
-          rx +
-          " " +
-          ry +
-          " 0 0 1 " +
-          n.x +
-          " " +
-          botY +
-          ' Z"/>' +
-          '<ellipse class="mm-node-cap" cx="' +
-          cx +
-          '" cy="' +
-          topY +
-          '" rx="' +
-          rx +
-          '" ry="' +
-          ry +
-          '"/>';
-      } else {
-        shapeEl =
-          '<rect class="mm-node" x="' +
-          n.x +
-          '" y="' +
-          n.y +
-          '" width="' +
-          n.w +
-          '" height="' +
-          n.h +
-          '" rx="6"/>';
-      }
-
-      const lineH = 17;
-      const startY = cy - ((n.lines.length - 1) * lineH) / 2 + 4.5 + (n.shape === "cylinder" ? 3 : 0);
-      const tspans = n.lines
-        .map(
-          (l, idx) =>
-            '<tspan x="' +
-            cx +
-            '" y="' +
-            Math.round(startY + idx * lineH) +
-            '">' +
-            esc(l) +
-            "</tspan>"
-        )
-        .join("");
-      parts.push(
-        '<g class="mm-node-g">' +
-          shapeEl +
-          '<text class="mm-node-label" text-anchor="middle">' +
-          tspans +
-          "</text></g>"
-      );
-    }
-
-    parts.push("</svg>");
-    return parts.join("");
-  }
-
-  // ---------- Sequence Diagram Parser & Renderer ----------
+  // ---------- Sequence Diagram Parser & Generator (for visual Diagram Builder) ----------
 
   function parseSequence(code) {
     const lines = String(code || "")
@@ -866,230 +360,248 @@
     return lines.join("\n");
   }
 
-  function renderSequenceSvg(seq) {
-    const participants = seq.participants;
-    const steps = seq.steps;
-    if (!participants.length) {
-      return '<svg class="md-mermaid-svg" viewBox="0 0 240 60" role="img" aria-label="Empty sequence diagram"><text x="120" y="34" text-anchor="middle" class="mm-muted">Empty sequence diagram</text></svg>';
+  // ---------- Official Mermaid.js Lazy Loader & Themed Renderer ----------
+
+  function getActiveTheme() {
+    if (typeof document !== "undefined" && document.documentElement) {
+      return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+    }
+    return "light";
+  }
+
+  function getMermaidConfig(theme) {
+    const dark = theme === "dark";
+    return {
+      startOnLoad: false,
+      securityLevel: "strict",
+      suppressErrorRendering: true,
+      htmlLabels: false,
+      theme: "base",
+      fontFamily: "ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
+      flowchart: {
+        htmlLabels: false,
+        useMaxWidth: true,
+      },
+      sequence: {
+        useMaxWidth: true,
+      },
+      themeVariables: dark
+        ? {
+            darkMode: true,
+            background: "transparent",
+            fontFamily: "ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
+            fontSize: "14px",
+            primaryColor: "#1c1a17",
+            primaryTextColor: "#c7c1b7",
+            primaryBorderColor: "#a59dd0",
+            lineColor: "#9c968c",
+            secondaryColor: "#26231f",
+            secondaryTextColor: "#c7c1b7",
+            secondaryBorderColor: "#c1bae6",
+            tertiaryColor: "#2b2823",
+            tertiaryTextColor: "#c7c1b7",
+            tertiaryBorderColor: "#4a453e",
+            edgeLabelBackground: "#26231f",
+            clusterBkg: "#23201c",
+            clusterBorder: "#4a453e",
+            noteBkgColor: "#2c2838",
+            noteTextColor: "#c7c1b7",
+            noteBorderColor: "#a59dd0",
+            actorBkg: "#1c1a17",
+            actorBorder: "#a59dd0",
+            actorTextColor: "#c7c1b7",
+            actorLineColor: "#4a453e",
+            signalColor: "#c7c1b7",
+            signalTextColor: "#c7c1b7",
+            labelBoxBkgColor: "#26231f",
+            labelBoxBorderColor: "#4a453e",
+            labelTextColor: "#c7c1b7",
+            loopTextColor: "#c7c1b7",
+            activationBorderColor: "#a59dd0",
+            activationBkgColor: "#2c2838",
+          }
+        : {
+            darkMode: false,
+            background: "transparent",
+            fontFamily: "ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
+            fontSize: "14px",
+            primaryColor: "#f2eee7",
+            primaryTextColor: "#4d4a44",
+            primaryBorderColor: "#635b8c",
+            lineColor: "#78736a",
+            secondaryColor: "#e8e3da",
+            secondaryTextColor: "#4d4a44",
+            secondaryBorderColor: "#8b83b5",
+            tertiaryColor: "#ebe6dd",
+            tertiaryTextColor: "#4d4a44",
+            tertiaryBorderColor: "#b8b2a7",
+            edgeLabelBackground: "#e8e3da",
+            clusterBkg: "#eae5dc",
+            clusterBorder: "#c5bfb4",
+            noteBkgColor: "#e5e0ee",
+            noteTextColor: "#4d4a44",
+            noteBorderColor: "#8b83b5",
+            actorBkg: "#f2eee7",
+            actorBorder: "#635b8c",
+            actorTextColor: "#4d4a44",
+            actorLineColor: "#b8b2a7",
+            signalColor: "#4d4a44",
+            signalTextColor: "#4d4a44",
+            labelBoxBkgColor: "#e8e3da",
+            labelBoxBorderColor: "#c5bfb4",
+            labelTextColor: "#4d4a44",
+            loopTextColor: "#4d4a44",
+            activationBorderColor: "#635b8c",
+            activationBkgColor: "#e5e0ee",
+          },
+    };
+  }
+
+  function cacheKey(code, theme) {
+    return (theme || getActiveTheme()) + "\u0000" + code;
+  }
+
+  function getCachedSvg(code, theme) {
+    const trimmed = String(code || "").trim();
+    if (!trimmed) return null;
+    const key = cacheKey(trimmed, theme);
+    if (!svgCache.has(key)) return null;
+    const val = svgCache.get(key);
+    svgCache.delete(key);
+    svgCache.set(key, val);
+    return val;
+  }
+
+  function setCachedSvg(code, theme, svg) {
+    const key = cacheKey(code, theme);
+    if (svgCache.has(key)) svgCache.delete(key);
+    svgCache.set(key, svg);
+    if (svgCache.size > MAX_CACHE_ENTRIES) {
+      const oldest = svgCache.keys().next().value;
+      if (oldest !== undefined) svgCache.delete(oldest);
+    }
+  }
+
+  function clearCache() {
+    svgCache.clear();
+  }
+
+  function loadMermaid() {
+    if (typeof window !== "undefined" && window.mermaid && typeof window.mermaid.render === "function") {
+      return Promise.resolve(window.mermaid);
+    }
+    if (mermaidLoadPromise) return mermaidLoadPromise;
+    if (typeof document === "undefined") {
+      return Promise.reject(new Error("Mermaid requires a browser environment"));
+    }
+    mermaidLoadPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = MERMAID_SCRIPT_URL;
+      script.async = true;
+      script.onload = () => {
+        if (window.mermaid && typeof window.mermaid.render === "function") {
+          resolve(window.mermaid);
+        } else {
+          mermaidLoadPromise = null;
+          reject(new Error("Mermaid bundle did not initialize"));
+        }
+      };
+      script.onerror = () => {
+        mermaidLoadPromise = null;
+        reject(new Error("Failed to load Mermaid"));
+      };
+      (document.head || document.documentElement).appendChild(script);
+    });
+    return mermaidLoadPromise;
+  }
+
+  function isOversized(code) {
+    return String(code || "").length > MAX_MERMAID_SOURCE_CHARS;
+  }
+
+  function renderMermaidAsync(code, theme) {
+    const trimmed = String(code || "").trim();
+    if (!trimmed) {
+      return Promise.resolve({ ok: false, error: "Empty diagram", svg: "" });
+    }
+    if (isOversized(trimmed)) {
+      return Promise.resolve({ ok: false, error: "Diagram exceeds size limit", svg: "" });
+    }
+    const targetTheme = theme === "dark" || theme === "light" ? theme : getActiveTheme();
+    const cached = getCachedSvg(trimmed, targetTheme);
+    if (cached) {
+      return Promise.resolve({ ok: true, svg: cached, error: "" });
     }
 
-    const PAD_X = 24;
-    const PAD_Y = 20;
-    const BOX_H = 34;
-    const STEP_H = 44;
-    const COL_GAP = 36;
-
-    const boxes = participants.map((p) => ({
-      ...p,
-      w: Math.max(82, Math.ceil(p.label.length * 8 + 26)),
-      cx: 0,
-    }));
-
-    // Ensure enough column spacing for message labels between adjacent participants.
-    const colPositions = [];
-    let x = PAD_X;
-    for (let i = 0; i < boxes.length; i++) {
-      boxes[i].cx = x + boxes[i].w / 2;
-      colPositions.push(boxes[i].cx);
-      x += boxes[i].w + COL_GAP;
-    }
-
-    const partIdx = new Map();
-    boxes.forEach((b, idx) => partIdx.set(b.id, idx));
-
-    const svgW = Math.max(200, x - COL_GAP + PAD_X);
-    const bodyTop = PAD_Y + BOX_H + 18;
-    const bodyH = Math.max(40, steps.length * STEP_H + 14);
-    const botBoxY = bodyTop + bodyH;
-    const svgH = botBoxY + BOX_H + PAD_Y;
-
-    const markerId = "mm-seq-" + ++svgIdSeq;
-    const parts = [];
-    parts.push(
-      '<svg class="md-mermaid-svg" viewBox="0 0 ' +
-        svgW +
-        " " +
-        svgH +
-        '" width="' +
-        svgW +
-        '" height="' +
-        svgH +
-        '" role="img" aria-label="Sequence diagram">'
-    );
-    parts.push(
-      "<defs>" +
-        '<marker id="' +
-        markerId +
-        '" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">' +
-        '<path d="M 0 1.2 L 9 5 L 0 8.8 z" class="mm-arrow"/>' +
-        "</marker>" +
-        "</defs>"
-    );
-
-    // Lifelines
-    for (const b of boxes) {
-      parts.push(
-        '<line class="mm-lifeline" x1="' +
-          b.cx +
-          '" y1="' +
-          (PAD_Y + BOX_H) +
-          '" x2="' +
-          b.cx +
-          '" y2="' +
-          botBoxY +
-          '"/>'
-      );
-    }
-
-    // Top & bottom participant boxes
-    for (const yPos of [PAD_Y, botBoxY]) {
-      for (const b of boxes) {
-        parts.push(
-          '<rect class="mm-node" x="' +
-            (b.cx - b.w / 2) +
-            '" y="' +
-            yPos +
-            '" width="' +
-            b.w +
-            '" height="' +
-            BOX_H +
-            '" rx="6"/>' +
-            '<text class="mm-node-label" x="' +
-            b.cx +
-            '" y="' +
-            (yPos + BOX_H / 2 + 4.5) +
-            '" text-anchor="middle">' +
-            esc(b.label) +
-            "</text>"
-        );
+    const job = renderQueue.then(async () => {
+      const hit = getCachedSvg(trimmed, targetTheme);
+      if (hit) return { ok: true, svg: hit, error: "" };
+      try {
+        const mm = await loadMermaid();
+        if (initializedTheme !== targetTheme) {
+          mm.initialize(getMermaidConfig(targetTheme));
+          initializedTheme = targetTheme;
+        }
+        const id = "coopad-mm-" + ++svgIdSeq;
+        const result = await mm.render(id, trimmed);
+        const svg = result && typeof result.svg === "string" ? result.svg : "";
+        if (!svg) {
+          return { ok: false, error: "Empty render output", svg: "" };
+        }
+        setCachedSvg(trimmed, targetTheme, svg);
+        return { ok: true, svg, error: "" };
+      } catch (err) {
+        const msg = err && err.message ? String(err.message) : "Invalid Mermaid syntax";
+        return { ok: false, error: msg, svg: "" };
       }
-    }
+    });
 
-    // Steps
-    let y = bodyTop + 14;
-    for (const st of steps) {
-      if (st.kind === "note") {
-        const idx = partIdx.get(st.targets[0]);
-        if (idx == null) continue;
-        const cx = boxes[idx].cx;
-        const nw = Math.max(76, Math.ceil(st.text.length * 7 + 18));
-        const nh = 26;
-        parts.push(
-          '<rect class="mm-note" x="' +
-            Math.round(cx - nw / 2) +
-            '" y="' +
-            Math.round(y - nh / 2) +
-            '" width="' +
-            nw +
-            '" height="' +
-            nh +
-            '" rx="4"/>' +
-            '<text class="mm-edge-label" x="' +
-            Math.round(cx) +
-            '" y="' +
-            Math.round(y + 4) +
-            '" text-anchor="middle">' +
-            esc(st.text) +
-            "</text>"
-        );
-        y += STEP_H;
+    renderQueue = job.catch(() => {});
+    return job;
+  }
+
+  async function hydrateMermaidBlocks(container, theme) {
+    if (!container || typeof container.querySelectorAll !== "function") return;
+    const blocks = container.querySelectorAll(".md-mermaid[data-mermaid-src]");
+    if (!blocks.length) return;
+    const targetTheme = theme === "dark" || theme === "light" ? theme : getActiveTheme();
+    const tasks = [];
+
+    for (const el of blocks) {
+      const code = el.dataset.mermaidSrc || "";
+      if (!code.trim() || isOversized(code)) continue;
+      if (el.dataset.mermaidTheme === targetTheme && !el.classList.contains("md-mermaid-pending")) {
         continue;
       }
 
-      const i1 = partIdx.get(st.from);
-      const i2 = partIdx.get(st.to);
-      if (i1 == null || i2 == null) continue;
-      const x1 = boxes[i1].cx;
-      const x2 = boxes[i2].cx;
-      const cls = "mm-edge" + (st.dashed ? " mm-dashed" : "");
-
-      if (i1 === i2) {
-        const d =
-          "M " +
-          x1 +
-          " " +
-          (y - 6) +
-          " L " +
-          (x1 + 36) +
-          " " +
-          (y - 6) +
-          " L " +
-          (x1 + 36) +
-          " " +
-          (y + 12) +
-          " L " +
-          x1 +
-          " " +
-          (y + 12);
-        parts.push(
-          '<path class="' +
-            cls +
-            '" d="' +
-            d +
-            '" marker-end="url(#' +
-            markerId +
-            ')"/>' +
-            '<text class="mm-edge-label" x="' +
-            (x1 + 42) +
-            '" y="' +
-            (y + 6) +
-            '" text-anchor="start">' +
-            esc(st.text) +
-            "</text>"
-        );
-      } else {
-        const lx = (x1 + x2) / 2;
-        parts.push(
-          '<line class="' +
-            cls +
-            '" x1="' +
-            x1 +
-            '" y1="' +
-            y +
-            '" x2="' +
-            x2 +
-            '" y2="' +
-            y +
-            '" marker-end="url(#' +
-            markerId +
-            ')"/>' +
-            '<text class="mm-edge-label" x="' +
-            Math.round(lx) +
-            '" y="' +
-            (y - 7) +
-            '" text-anchor="middle">' +
-            esc(st.text) +
-            "</text>"
-        );
+      const cached = getCachedSvg(code, targetTheme);
+      if (cached) {
+        el.innerHTML = cached;
+        el.classList.remove("md-mermaid-pending", "md-mermaid-error");
+        el.dataset.mermaidTheme = targetTheme;
+        continue;
       }
-      y += STEP_H;
+
+      const token = String(++svgIdSeq);
+      el.dataset.mermaidToken = token;
+      tasks.push(
+        renderMermaidAsync(code, targetTheme).then((res) => {
+          if (!el.isConnected || el.dataset.mermaidToken !== token) return;
+          if (res && res.ok && res.svg) {
+            el.innerHTML = res.svg;
+            el.classList.remove("md-mermaid-pending", "md-mermaid-error");
+            el.dataset.mermaidTheme = targetTheme;
+          } else {
+            el.classList.remove("md-mermaid-pending");
+            el.classList.add("md-mermaid-error");
+          }
+        })
+      );
     }
 
-    parts.push("</svg>");
-    return parts.join("");
-  }
-
-  // ---------- Unified Entry Point ----------
-
-  function renderMermaidSvg(code) {
-    const trimmed = String(code || "").trim();
-    if (!trimmed) {
-      return { ok: false, error: "Empty diagram", svg: "", type: null };
+    if (tasks.length) {
+      await Promise.all(tasks);
     }
-    const flow = parseFlowchart(trimmed);
-    if (flow) {
-      return { ok: true, svg: renderFlowchartSvg(flow), error: "", type: "flowchart" };
-    }
-    const seq = parseSequence(trimmed);
-    if (seq) {
-      return { ok: true, svg: renderSequenceSvg(seq), error: "", type: "sequence" };
-    }
-    return {
-      ok: false,
-      error: "Supports flowchart (LR/TD) and sequenceDiagram",
-      svg: "",
-      type: null,
-    };
   }
 
   window.CoopadMermaid = {
@@ -1097,10 +609,16 @@
     MAX_FLOW_EDGES,
     MAX_SEQ_PARTICIPANTS,
     MAX_SEQ_STEPS,
+    MAX_MERMAID_SOURCE_CHARS,
     parseFlowchart,
     generateFlowchart,
     parseSequence,
     generateSequence,
-    renderMermaidSvg,
+    getActiveTheme,
+    getCachedSvg,
+    clearCache,
+    loadMermaid,
+    renderMermaidAsync,
+    hydrateMermaidBlocks,
   };
 })();

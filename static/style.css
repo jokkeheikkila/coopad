@@ -1808,7 +1808,7 @@ body.md-resizing {
   opacity: 0.7;
 }
 
-/* Custom Mermaid SVG diagrams */
+/* Mermaid diagrams */
 .md-mermaid {
   margin: 0 0 1em;
   padding: 14px 16px;
@@ -1818,64 +1818,18 @@ body.md-resizing {
   overflow-x: auto;
   text-align: center;
 }
-.md-mermaid-svg {
+.md-mermaid svg,
+.diag-preview-box svg {
   display: inline-block;
   max-width: 100%;
   height: auto;
-  font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
 }
-.md-mermaid-svg .mm-node {
-  fill: var(--bg);
-  stroke: var(--accent);
-  stroke-width: 1.6;
-}
-.md-mermaid-svg .mm-node-diamond {
-  fill: color-mix(in srgb, var(--accent) 10%, var(--bg));
-}
-.md-mermaid-svg .mm-node-cap {
-  fill: color-mix(in srgb, var(--accent) 12%, var(--bg));
-  stroke: var(--accent);
-  stroke-width: 1.5;
-}
-.md-mermaid-svg .mm-node-label {
-  fill: var(--fg);
-  font-size: 13px;
-  font-weight: 500;
-}
-.md-mermaid-svg .mm-edge {
-  fill: none;
-  stroke: var(--muted);
-  stroke-width: 1.6;
-}
-.md-mermaid-svg .mm-edge.mm-dashed {
-  stroke-dasharray: 5 4;
-}
-.md-mermaid-svg .mm-edge.mm-thick {
-  stroke-width: 2.6;
-}
-.md-mermaid-svg .mm-arrow {
-  fill: var(--muted);
-}
-.md-mermaid-svg .mm-edge-bg {
-  fill: var(--kbd-bg);
-}
-.md-mermaid-svg .mm-edge-label {
-  fill: var(--muted);
-  font-size: 11.5px;
-}
-.md-mermaid-svg .mm-lifeline {
-  stroke: var(--pill-border);
-  stroke-width: 1.4;
-  stroke-dasharray: 4 4;
-}
-.md-mermaid-svg .mm-note {
-  fill: color-mix(in srgb, var(--accent) 12%, var(--bg));
-  stroke: var(--pill-border);
-  stroke-width: 1.2;
-}
-.md-mermaid-svg .mm-muted {
-  fill: var(--muted);
-  font-size: 13px;
+.md-mermaid > pre {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
 }
 
 /* Visual Mermaid Diagram Builder dialog */

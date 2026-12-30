@@ -497,17 +497,41 @@
           fence.lang &&
           fence.lang.toLowerCase() === "mermaid" &&
           typeof window !== "undefined" &&
-          window.CoopadMermaid &&
-          typeof window.CoopadMermaid.renderMermaidSvg === "function"
+          window.CoopadMermaid
         ) {
-          const rendered = window.CoopadMermaid.renderMermaidSvg(codeStr);
-          if (rendered && rendered.ok) {
+          const maxChars = window.CoopadMermaid.MAX_MERMAID_SOURCE_CHARS || 32768;
+          const trimmedCode = codeStr.trim();
+          if (trimmedCode && codeStr.length <= maxChars) {
+            const theme =
+              typeof window.CoopadMermaid.getActiveTheme === "function"
+                ? window.CoopadMermaid.getActiveTheme()
+                : "light";
+            const cachedSvg =
+              typeof window.CoopadMermaid.getCachedSvg === "function"
+                ? window.CoopadMermaid.getCachedSvg(trimmedCode, theme)
+                : null;
+            if (cachedSvg) {
+              html.push(
+                '<div class="md-mermaid"' +
+                  lineAttr(start) +
+                  ' data-mermaid-src="' +
+                  escapeHtml(trimmedCode) +
+                  '" data-mermaid-theme="' +
+                  escapeHtml(theme) +
+                  '">' +
+                  cachedSvg +
+                  "</div>"
+              );
+              continue;
+            }
             html.push(
-              '<div class="md-mermaid"' +
+              '<div class="md-mermaid md-mermaid-pending"' +
                 lineAttr(start) +
-                ">" +
-                rendered.svg +
-                "</div>"
+                ' data-mermaid-src="' +
+                escapeHtml(trimmedCode) +
+                '"><pre><span class="md-code-lang">mermaid</span><code class="language-mermaid">' +
+                escapeHtml(codeStr) +
+                "</code></pre></div>"
             );
             continue;
           }

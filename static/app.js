@@ -294,6 +294,14 @@
     themeBtn.setAttribute("aria-label", themeBtn.title);
     if (mThemeIcon) mThemeIcon.innerHTML = icon;
     if (mThemeLabel) mThemeLabel.textContent = label;
+    if (CoopadMermaid) {
+      if (mdPreview && !mdPreview.hidden && mdPreviewBody) {
+        CoopadMermaid.hydrateMermaidBlocks(mdPreviewBody, theme);
+      }
+      if (diagramDialog && diagramDialog.open) {
+        updateDiagramLivePreview();
+      }
+    }
   }
   themeBtn.addEventListener("click", () => {
     const next = activeTheme() === "dark" ? "light" : "dark";
@@ -2301,16 +2309,27 @@
       lastRenderedMdText = text;
       mdPreviewBody.innerHTML = CoopadMarkdown.renderMarkdown(text);
     }
+    if (CoopadMermaid) {
+      CoopadMermaid.hydrateMermaidBlocks(mdPreviewBody, "light");
+    }
   }
 
-  function saveDocumentAsPdf() {
+  async function saveDocumentAsPdf() {
     if (isViewBlocked()) return;
     ensureMarkdownRenderedForPrint();
+    if (CoopadMermaid && mdPreviewBody) {
+      try {
+        await CoopadMermaid.hydrateMermaidBlocks(mdPreviewBody, "light");
+      } catch (_) {}
+    }
     const prevTitle = document.title;
     document.title = padId ? "coopad-" + padId.slice(0, 8) : "coopad";
     const restoreTitle = () => {
       document.title = prevTitle;
       window.removeEventListener("afterprint", restoreTitle);
+      if (CoopadMermaid && mdPreviewBody && mdOpen && activeTheme() === "dark") {
+        CoopadMermaid.hydrateMermaidBlocks(mdPreviewBody, "dark");
+      }
     };
     window.addEventListener("afterprint", restoreTitle);
     window.print();
@@ -2364,6 +2383,9 @@
     if (text === lastRenderedMdText) return;
     lastRenderedMdText = text;
     mdPreviewBody.innerHTML = CoopadMarkdown.renderMarkdown(text);
+    if (CoopadMermaid) {
+      CoopadMermaid.hydrateMermaidBlocks(mdPreviewBody, activeTheme());
+    }
   }
 
   function scheduleMarkdownRender() {
@@ -2889,15 +2911,37 @@
     });
   }
 
+  let diagPreviewSeq = 0;
+
   function updateDiagramLivePreview() {
     if (!diagLivePreview || !CoopadMermaid) return;
-    const code = buildCurrentMermaidCode();
-    const res = CoopadMermaid.renderMermaidSvg(code);
-    if (res && res.ok) {
-      diagLivePreview.innerHTML = res.svg;
-    } else {
+    const seq = ++diagPreviewSeq;
+    const hasContent =
+      diagType === "sequence"
+        ? diagSteps.some((s) => String(s.from || "").trim() && String(s.to || "").trim())
+        : diagNodes.length > 0;
+    if (!hasContent) {
       diagLivePreview.textContent = "Add at least one box or step to preview.";
+      return;
     }
+    const code = buildCurrentMermaidCode();
+    const theme = activeTheme();
+    const cached = CoopadMermaid.getCachedSvg(code, theme);
+    if (cached) {
+      diagLivePreview.innerHTML = cached;
+      return;
+    }
+    if (!diagLivePreview.querySelector("svg")) {
+      diagLivePreview.textContent = "Loading diagram preview...";
+    }
+    CoopadMermaid.renderMermaidAsync(code, theme).then((res) => {
+      if (seq !== diagPreviewSeq) return;
+      if (res && res.ok && res.svg) {
+        diagLivePreview.innerHTML = res.svg;
+      } else {
+        diagLivePreview.textContent = "Unable to preview diagram.";
+      }
+    });
   }
 
   function renderDiagramBuilderUi() {

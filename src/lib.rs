@@ -43,6 +43,7 @@ const LOCK_JS: &str = include_str!("../static/lock.js");
 const ASCII_JS: &str = include_str!("../static/ascii.js");
 const DIAGRAMS_JS: &str = include_str!("../static/diagrams.js");
 const MERMAID_JS: &str = include_str!("../static/mermaid.js");
+const MERMAID_VENDOR_JS_GZ: &[u8] = include_bytes!("../static/mermaid.min.js.gz");
 const MARKDOWN_JS: &str = include_str!("../static/markdown.js");
 const APP_JS: &str = include_str!("../static/app.js");
 const PILE_JS: &str = include_str!("../static/pile.js");
@@ -213,6 +214,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ascii.js", get(serve_ascii_js))
         .route("/diagrams.js", get(serve_diagrams_js))
         .route("/mermaid.js", get(serve_mermaid_js))
+        .route("/mermaid.min.js", get(serve_mermaid_vendor_js))
         .route("/markdown.js", get(serve_markdown_js))
         .route("/app.js", get(serve_app_js))
         .route("/pile.js", get(serve_pile_js))
@@ -393,6 +395,24 @@ async fn serve_mermaid_js(headers: HeaderMap) -> Response {
         "no-cache",
         MERMAID_JS,
     )
+}
+
+async fn serve_mermaid_vendor_js(headers: HeaderMap) -> Response {
+    if !validate_static_asset(&headers) {
+        return forbidden_response();
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::CONTENT_ENCODING, "gzip"),
+            (header::VARY, "Accept-Encoding"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::HeaderName::from_static("x-robots-tag"), X_ROBOTS_ALL),
+        ],
+        MERMAID_VENDOR_JS_GZ,
+    )
+        .into_response()
 }
 
 async fn serve_markdown_js(headers: HeaderMap) -> Response {
