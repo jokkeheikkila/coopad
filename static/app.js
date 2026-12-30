@@ -2690,19 +2690,24 @@
     } else {
       syncDocSize();
       if (wasOpen && !isEditorBlocked()) {
+        const focusEditor = isMdSplitMode();
         const maxStage = Math.max(0, stage.scrollHeight - stage.clientHeight);
         if (wasScrolled && previewTargetLine !== null) {
           const offset = lineToCharOffset(editor.value, Math.round(previewTargetLine));
           const targetTop = Math.max(0, Math.min(maxStage, Math.round(sourceLineToScrollTop(previewTargetLine))));
-          editor.focus({ preventScroll: true });
-          editor.setSelectionRange(offset, offset);
+          if (focusEditor) {
+            editor.focus({ preventScroll: true });
+            editor.setSelectionRange(offset, offset);
+          }
           stage.scrollTop = targetTop;
         } else if (mdSavedCursor && !mdEditorInteracted) {
           const start = Math.min(mdSavedCursor.start, editor.value.length);
           const end = Math.min(mdSavedCursor.end, editor.value.length);
           const targetTop = Math.max(0, Math.min(maxStage, mdSavedCursor.scrollTop));
-          editor.focus({ preventScroll: true });
-          editor.setSelectionRange(start, end);
+          if (focusEditor) {
+            editor.focus({ preventScroll: true });
+            editor.setSelectionRange(start, end);
+          }
           stage.scrollTop = targetTop;
         }
       }
