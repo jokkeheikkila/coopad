@@ -8,10 +8,10 @@ Open the page to start a fresh note, then share the URL to write together instan
 
 - **Private by design:** Your notes, piles, and boxes are encrypted right in your browser before they ever leave your device. The encryption key lives in the `#` part of the URL, which browsers never send to the server—so the server only stores unreadable encrypted data. Share either **Edit** or read-only **View** links, and optionally lock pads, piles, or boxes with a passphrase (PBKDF2-SHA-256 + nested AES-256-GCM). *(If you lose the full URL, data cannot be recovered.)*
 - **Real-time collaboration:** Changes sync live across everyone viewing the same link, with automatic conflict merging and a gentle highlight showing text that others just added.
-- **Live Markdown & Mermaid diagrams:** Toggle a synchronized side-by-side Markdown preview (`Alt+M`), build or render custom SVG flowcharts and sequence diagrams (`Alt+D`), and export notes as `.md` or rendered `.pdf`.
-- **Piles (`/pile`):** Group new or existing pad links in a shared, end-to-end encrypted side drawer—complete with live sync, inline renaming, drag-to-reorder, passphrase locking, and full-screen mobile switching.
+- **Live Markdown & Mermaid diagrams:** Toggle a synchronized side-by-side Markdown preview on desktop (`Alt+M`) or full-screen preview on mobile and tablets, build or render custom SVG flowcharts and sequence diagrams (`Alt+D`), and export notes as `.md` or rendered `.pdf`.
+- **Piles (`/pile`):** Group new or existing pad links in a shared, end-to-end encrypted collapsible & resizable side drawer—complete with live sync, inline renaming, drag-to-reorder, passphrase locking, and full-screen mobile switching.
 - **Boxes (`/box`):** Organize new or existing pile links in a shared, end-to-end encrypted container (Pad → Pile → Box) with a resizable split view, Active/Archived tabs, multi-select tag filtering, inline renaming, drag-to-reorder, read-only View sharing, and passphrase locking.
-- **Distraction-free notepad:** Full-page editor with warm light and dark themes, column/area selection, and line move/duplicate shortcuts.
+- **Distraction-free notepad:** Full-page editor with word wrap (on by default, toggleable), warm light and dark themes, column/area selection, and line move/duplicate shortcuts.
 - **Tiny & self-hostable:** Built with Rust, SQLite, and plain HTML/CSS/JS (zero frontend dependencies). Runs in a ~2 MB Docker image using under 1 MB of RAM at idle.
 
 ## Keyboard Shortcuts
