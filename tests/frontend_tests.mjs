@@ -2193,6 +2193,55 @@ async function makeKey() {
   assert.ok(!cleanSvg.includes("onerror"), "sanitizer must strip on* event handlers");
   assert.ok(!cleanSvg.includes("onclick"), "sanitizer must strip onclick handlers");
   assert.ok(!cleanSvg.includes("javascript:"), "sanitizer must strip javascript: URIs");
+
+  // Mermaid sanitizer must parse with text/html (not strict image/svg+xml) so HTML5
+  // <br> tags inside <foreignObject> labels do not trigger XML parsererror.
+  let parsedMimeType = null;
+  const mockStyleEl = {
+    tagName: "style",
+    localName: "style",
+    parentNode: {},
+    textContent: ".a > rect { background: url(https://evil.example/x); } </style><script>alert(1)</script>",
+    attributes: [],
+    remove() {},
+    removeAttribute() {},
+    setAttribute() {},
+  };
+  const mockRootSvg = {
+    tagName: "svg",
+    localName: "svg",
+    parentNode: {},
+    attributes: [],
+    querySelectorAll() {
+      return [mockStyleEl];
+    },
+    get outerHTML() {
+      return "<svg><style>" + mockStyleEl.textContent + "</style><foreignObject><div><b>Netgear</b><br>Wi-Fi</div></foreignObject></svg>";
+    },
+  };
+  const mmDomWin = {};
+  new Function("window", "DOMParser", mermaidJs)(
+    mmDomWin,
+    class MockDOMParser {
+      parseFromString(_str, mime) {
+        parsedMimeType = mime;
+        return {
+          body: {
+            querySelector(sel) {
+              return sel === "svg" ? mockRootSvg : null;
+            },
+          },
+        };
+      }
+    }
+  );
+  const htmlSvg = mmDomWin.CoopadMermaid.sanitizeMermaidSvg(
+    "<svg><foreignObject><div><b>Netgear</b><br>Wi-Fi</div></foreignObject></svg>"
+  );
+  assert.strictEqual(parsedMimeType, "text/html", "Mermaid SVG sanitizer must parse as text/html");
+  assert.ok(htmlSvg.includes("<b>Netgear</b><br>Wi-Fi"), "sanitizer must preserve HTML5 <br> inside foreignObject");
+  assert.ok(!mockStyleEl.textContent.includes("https://evil.example"), "sanitizer must strip external CSS url()");
+  assert.ok(!mockStyleEl.textContent.includes("</style>"), "sanitizer must escape < inside <style> text");
 }
 
 console.log("All frontend tests passed!");

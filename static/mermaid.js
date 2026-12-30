@@ -537,23 +537,32 @@
     "animate",
     "set",
     "handler",
+    "noscript",
+    "template",
+    "math",
+    "malignmark",
+    "mglyph",
   ]);
 
   function sanitizeCssText(css) {
     return String(css || "")
       .replace(/@import\b[^;]*;?/gi, "")
       .replace(/url\(\s*(['"]?)(?!#)(?:[^)]*)\1\s*\)/gi, "none")
-      .replace(/expression\s*\([^)]*\)/gi, "none");
+      .replace(/expression\s*\([^)]*\)/gi, "none")
+      .replace(/</g, "\\3c ");
   }
 
   function sanitizeMermaidSvg(rawSvg) {
     const str = String(rawSvg || "");
     if (!str.trim()) return "";
-    if (typeof DOMParser !== "undefined" && typeof XMLSerializer !== "undefined") {
+    if (typeof DOMParser !== "undefined") {
       try {
-        const doc = new DOMParser().parseFromString(str, "image/svg+xml");
-        const root = doc.documentElement;
-        if (!root || root.tagName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) {
+        // Parse as text/html (not image/svg+xml) because Mermaid emits HTML5 inside
+        // <foreignObject> (e.g. unclosed <br> tags and HTML entities like &nbsp;)
+        // which fail strict XML parsing with <parsererror>.
+        const doc = new DOMParser().parseFromString(str, "text/html");
+        const root = doc.body ? doc.body.querySelector("svg") : null;
+        if (!root || root.tagName.toLowerCase() !== "svg") {
           return "";
         }
         const all = [root, ...Array.from(root.querySelectorAll("*"))];
@@ -594,7 +603,13 @@
             }
           }
         }
-        return new XMLSerializer().serializeToString(root);
+        if (typeof root.outerHTML === "string") {
+          return root.outerHTML;
+        }
+        if (typeof XMLSerializer !== "undefined") {
+          return new XMLSerializer().serializeToString(root);
+        }
+        return "";
       } catch (_) {
         return "";
       }
