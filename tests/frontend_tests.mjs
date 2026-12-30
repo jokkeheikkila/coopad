@@ -2155,6 +2155,44 @@ async function makeKey() {
   const savePdfFn = appJs.match(/async function saveDocumentAsPdf\(\)[\s\S]*?\n  \}/);
   assert.ok(savePdfFn, "saveDocumentAsPdf must exist in app.js");
   assert.ok(!savePdfFn[0].includes("window.print("), "saveDocumentAsPdf must save a PDF file, not open print");
+
+  // PDF injection safety: parentheses, backslashes, javascript: links, and control chars are neutralized
+  const evilPdfBlocks = [
+    {
+      type: "paragraph",
+      runs: [
+        { text: "Breakout ) Tj /JS (alert(1)) (" },
+        { text: "Bad link", href: "javascript:alert(1)" },
+        { text: "File link", href: "file:///etc/passwd" },
+      ],
+    },
+  ];
+  const evilPdfBytes = pdfMod.buildPdfFromBlocks(evilPdfBlocks, { title: "Title) /OpenAction <<" });
+  const evilPdfText = Buffer.from(evilPdfBytes).toString("latin1");
+  assert.ok(!evilPdfText.includes("javascript:alert"), "PDF must strip javascript: link annotations");
+  assert.ok(!evilPdfText.includes("file:///etc/passwd"), "PDF must strip file:// link annotations");
+  assert.ok(
+    evilPdfText.includes("(Title\\) /OpenAction <<)"),
+    "PDF metadata must escape parentheses inside string literal to prevent dict breakout"
+  );
+  assert.ok(
+    !evilPdfText.includes("(Title) /OpenAction"),
+    "PDF metadata must not contain unescaped closing parenthesis before /OpenAction"
+  );
+  assert.ok(!evilPdfText.includes("/Subtype /Link"), "PDF must emit no link annotations for unsafe URIs");
+
+  // Mermaid post-render SVG sanitizer strips scripts, event handlers, images, and javascript: URIs while keeping <b>
+  const mmSanWin = {};
+  new Function("window", mermaidJs)(mmSanWin);
+  const dirtySvg =
+    '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div><b>Safe</b><script>alert(1)</script><img src="x" onerror="alert(2)"><a href="javascript:alert(3)" onclick="alert(4)">x</a></div></foreignObject></svg>';
+  const cleanSvg = mmSanWin.CoopadMermaid.sanitizeMermaidSvg(dirtySvg);
+  assert.ok(cleanSvg.includes("<b>Safe</b>"), "sanitizer must preserve safe <b> formatting");
+  assert.ok(!cleanSvg.includes("<script"), "sanitizer must strip <script>");
+  assert.ok(!cleanSvg.includes("<img"), "sanitizer must strip <img>");
+  assert.ok(!cleanSvg.includes("onerror"), "sanitizer must strip on* event handlers");
+  assert.ok(!cleanSvg.includes("onclick"), "sanitizer must strip onclick handlers");
+  assert.ok(!cleanSvg.includes("javascript:"), "sanitizer must strip javascript: URIs");
 }
 
 console.log("All frontend tests passed!");

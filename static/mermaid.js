@@ -515,6 +515,98 @@
     return mermaidLoadPromise;
   }
 
+  const BLOCKED_SVG_TAGS = new Set([
+    "script",
+    "iframe",
+    "object",
+    "embed",
+    "applet",
+    "form",
+    "input",
+    "button",
+    "textarea",
+    "select",
+    "meta",
+    "link",
+    "base",
+    "audio",
+    "video",
+    "source",
+    "img",
+    "image",
+    "animate",
+    "set",
+    "handler",
+  ]);
+
+  function sanitizeCssText(css) {
+    return String(css || "")
+      .replace(/@import\b[^;]*;?/gi, "")
+      .replace(/url\(\s*(['"]?)(?!#)(?:[^)]*)\1\s*\)/gi, "none")
+      .replace(/expression\s*\([^)]*\)/gi, "none");
+  }
+
+  function sanitizeMermaidSvg(rawSvg) {
+    const str = String(rawSvg || "");
+    if (!str.trim()) return "";
+    if (typeof DOMParser !== "undefined" && typeof XMLSerializer !== "undefined") {
+      try {
+        const doc = new DOMParser().parseFromString(str, "image/svg+xml");
+        const root = doc.documentElement;
+        if (!root || root.tagName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) {
+          return "";
+        }
+        const all = [root, ...Array.from(root.querySelectorAll("*"))];
+        for (const el of all) {
+          if (!el.parentNode && el !== root) continue;
+          const tag = el.localName ? el.localName.toLowerCase() : el.tagName.toLowerCase();
+          if (BLOCKED_SVG_TAGS.has(tag)) {
+            el.remove();
+            continue;
+          }
+          if (tag === "style") {
+            el.textContent = sanitizeCssText(el.textContent || "");
+          }
+          for (const attr of Array.from(el.attributes)) {
+            const name = attr.name.toLowerCase();
+            const val = attr.value || "";
+            if (name.startsWith("on") || name === "srcdoc" || name === "formaction") {
+              el.removeAttribute(attr.name);
+              continue;
+            }
+            if (name === "style") {
+              el.setAttribute(attr.name, sanitizeCssText(val));
+              continue;
+            }
+            if (name === "href" || name === "xlink:href" || name === "src") {
+              const t = val.trim();
+              const isHash = t.startsWith("#") && t.length > 1 && !/[\s\u0000-\u0020]/.test(t);
+              const isSafeExternal =
+                tag === "a" &&
+                /^(https?:\/\/|mailto:)/i.test(t) &&
+                !/[\s\u0000-\u0020]/.test(t);
+              if (!isHash && !isSafeExternal) {
+                el.removeAttribute(attr.name);
+              } else if (tag === "a" && isSafeExternal) {
+                el.setAttribute("rel", "noopener noreferrer");
+                el.setAttribute("target", "_blank");
+              }
+            }
+          }
+        }
+        return new XMLSerializer().serializeToString(root);
+      } catch (_) {
+        return "";
+      }
+    }
+    // Fallback for non-DOM environments (e.g. Node tests)
+    return str
+      .replace(/<\s*(script|iframe|object|embed|img|image|form|meta|link|base)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
+      .replace(/<\s*(script|iframe|object|embed|img|image|form|meta|link|base)\b[^>]*\/?>/gi, "")
+      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+      .replace(/\s+(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript|data|vbscript):[^"]*"|'\s*(?:javascript|data|vbscript):[^']*')/gi, "");
+  }
+
   function isOversized(code) {
     return String(code || "").length > MAX_MERMAID_SOURCE_CHARS;
   }
@@ -544,7 +636,8 @@
         }
         const id = "coopad-mm-" + ++svgIdSeq;
         const result = await mm.render(id, trimmed);
-        const svg = result && typeof result.svg === "string" ? result.svg : "";
+        const rawSvg = result && typeof result.svg === "string" ? result.svg : "";
+        const svg = sanitizeMermaidSvg(rawSvg);
         if (!svg) {
           return { ok: false, error: "Empty render output", svg: "" };
         }
@@ -618,6 +711,7 @@
     getCachedSvg,
     clearCache,
     loadMermaid,
+    sanitizeMermaidSvg,
     renderMermaidAsync,
     hydrateMermaidBlocks,
   };
